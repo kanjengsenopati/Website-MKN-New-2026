@@ -208,12 +208,14 @@ function MainApplication() {
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1C1B18] flex flex-col">
-      <Navbar
-        brandName={settings.developerName}
-        logoUrl={settings.logoUrl}
-        onNavigateSection={scrollToSection}
-        onQuickSchedule={() => scrollToSection('kontak')}
-      />
+      {activeView === 'public' && (
+        <Navbar
+          brandName={settings.developerName}
+          logoUrl={settings.logoUrl}
+          onNavigateSection={scrollToSection}
+          onQuickSchedule={() => scrollToSection('kontak')}
+        />
+      )}
 
       {activeView === 'admin' ? (
         <AdminPanel
@@ -414,57 +416,59 @@ function MainApplication() {
         </main>
       )}
 
-      {/* Quiet Editorial Footer */}
-      <footer className="border-t border-[#E3DDD3] bg-[#FAF8F4] py-10">
-        <div className="max-w-[1280px] mx-auto px-5 md:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-[#666159]">
-          <div>
-            <p className="font-display text-xl font-semibold text-[#1C1B18]">
-              {settings.developerName}
+      {/* Quiet Editorial Footer (Public view only) */}
+      {activeView === 'public' && (
+        <footer className="border-t border-[#E3DDD3] bg-[#FAF8F4] py-10">
+          <div className="max-w-[1280px] mx-auto px-5 md:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-[#666159]">
+            <div>
+              <p className="font-display text-xl font-semibold text-[#1C1B18]">
+                {settings.developerName}
+              </p>
+              <p className="mt-1">{settings.officeAddress}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-6">
+              <button
+                type="button"
+                onClick={() => scrollToSection('hunian')}
+                className="hover:text-[#1C1B18] cursor-pointer"
+              >
+                Koleksi Hunian
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('tur-360')}
+                className="hover:text-[#1C1B18] cursor-pointer"
+              >
+                Tur 360°
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('lokasi')}
+                className="hover:text-[#1C1B18] cursor-pointer"
+              >
+                Peta Lokasi
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('berita')}
+                className="hover:text-[#1C1B18] cursor-pointer"
+              >
+                Berita Properti
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('faq')}
+                className="hover:text-[#1C1B18] cursor-pointer"
+              >
+                FAQ Pembeli
+              </button>
+            </div>
+            <p className="font-mono">
+              © {new Date().getFullYear()} {settings.developerName}
             </p>
-            <p className="mt-1">{settings.officeAddress}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-6">
-            <button
-              type="button"
-              onClick={() => scrollToSection('hunian')}
-              className="hover:text-[#1C1B18] cursor-pointer"
-            >
-              Koleksi Hunian
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('tur-360')}
-              className="hover:text-[#1C1B18] cursor-pointer"
-            >
-              Tur 360°
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('lokasi')}
-              className="hover:text-[#1C1B18] cursor-pointer"
-            >
-              Peta Lokasi
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('berita')}
-              className="hover:text-[#1C1B18] cursor-pointer"
-            >
-              Berita Properti
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('faq')}
-              className="hover:text-[#1C1B18] cursor-pointer"
-            >
-              FAQ Pembeli
-            </button>
-          </div>
-          <p className="font-mono">
-            © {new Date().getFullYear()} {settings.developerName}
-          </p>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {/* Floating Quick WhatsApp Action (Public view only, compact <15% height) */}
       {activeView === 'public' && (

@@ -1,22 +1,25 @@
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   Building2,
   CheckCircle2,
   Compass,
   Database,
+  ExternalLink,
   FileText,
   HelpCircle,
   Image as ImageIcon,
   Inbox,
+  LayoutDashboard,
   LogOut,
   MapPin,
+  Menu,
   MessageCircle,
   Plus,
   Settings,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -104,9 +107,18 @@ interface AdminPanelProps {
   onLogout: () => void;
 }
 
-type AdminTab = 'inquiries' | 'units' | 'gallery' | 'articles' | 'faqs' | 'users' | 'settings';
+type AdminTab =
+  | 'overview'
+  | 'inquiries'
+  | 'units'
+  | 'gallery'
+  | 'articles'
+  | 'faqs'
+  | 'users'
+  | 'settings';
 
 const TAB_LABELS: Record<AdminTab, string> = {
+  overview: 'Ringkasan',
   inquiries: 'Prospek Masuk',
   units: 'Unit & Tur 360°',
   gallery: 'Galeri Kawasan',
@@ -134,7 +146,8 @@ export function AdminPanel({
   onProfileSynced,
   onLogout,
 }: AdminPanelProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('units');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -239,15 +252,9 @@ export function AdminPanel({
 
   useEffect(() => {
     if (!isAdminRole && (activeTab === 'users' || activeTab === 'settings')) {
-      setActiveTab('units');
+      setActiveTab('overview');
     }
   }, [isAdminRole, activeTab]);
-
-  useEffect(() => {
-    if (isBootstrapAdmin) {
-      setActiveTab((prev) => (prev === 'units' ? 'inquiries' : prev));
-    }
-  }, [isBootstrapAdmin]);
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setStatusNotice({ type, text });
@@ -286,10 +293,88 @@ export function AdminPanel({
     };
   }, [inquiries]);
 
+  const overviewMetrics = useMemo(() => {
+    const availableUnits = units.filter((u) => u.status === 'Tersedia').length;
+    const totalTourRooms = units.reduce((sum, u) => sum + u.virtualTourRooms.length, 0);
+    const publishedArticles = articles.filter((a) => a.published).length;
+    const publishedFaqs = faqs.filter((f) => f.published).length;
+    return {
+      availableUnits,
+      limitedOrSoldUnits: units.length - availableUnits,
+      totalTourRooms,
+      publishedArticles,
+      draftArticles: articles.length - publishedArticles,
+      publishedFaqs,
+    };
+  }, [units, articles, faqs]);
+
+  const openNewUnitEditor = () => {
+    setActiveTab('units');
+    setIsNewUnit(true);
+    setEditingUnit({
+      id: slugifyId('unit', 'hunian-baru'),
+      name: '',
+      cluster: 'Klaster Arsa',
+      typeLabel: 'Tipe 120/144',
+      priceIdr: 2200000000,
+      landAreaSqm: 120,
+      buildingAreaSqm: 144,
+      bedrooms: 3,
+      bathrooms: 3,
+      carports: 2,
+      status: 'Tersedia',
+      heroImage: IMG_UNIT_ARSA,
+      galleryImages: [IMG_UNIT_ARSA, IMG_PANO_LIVING],
+      description:
+        'Hunian tropis kontemporer dengan pencahayaan alami maksimal dan tata ruang terbuka.',
+      highlights: ['Sertifikat Hak Milik (SHM)', 'Plafon tinggi 3,6 meter'],
+      virtualTourRooms: [
+        {
+          roomId: `room-${Date.now()}-1`,
+          roomName: 'Ruang Tamu Utama',
+          panoramaUrl: IMG_PANO_LIVING,
+          description: 'Ruang keluarga terbuka menghadap taman samping.',
+          initialYawDeg: 0,
+          hotspots: [],
+        },
+      ],
+      featured: true,
+    });
+  };
+
+  const openNewGalleryEditor = () => {
+    setActiveTab('gallery');
+    setIsNewGallery(true);
+    setEditingGallery({
+      id: slugifyId('gal', 'foto'),
+      title: '',
+      category: 'Eksterior',
+      imageUrl: IMG_CLUBHOUSE,
+      caption: '',
+      order: galleryItems.length + 1,
+    });
+  };
+
+  const openNewArticleEditor = () => {
+    setActiveTab('articles');
+    setIsNewArticle(true);
+    setEditingArticle({
+      id: slugifyId('art', 'berita'),
+      title: '',
+      category: 'Pembaruan Proyek',
+      excerpt: '',
+      content: '',
+      coverImage: IMG_CLUBHOUSE,
+      authorName: 'Tim Editorial Kemala Nawasena',
+      readTimeMinutes: 4,
+      published: true,
+    });
+  };
+
   // Auth Loading Gate
   if (!authReady) {
     return (
-      <div className="min-h-[80vh] flex items-center justify-center p-6">
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[#FAF8F4]">
         <p className="text-sm font-mono text-[#666159]">Memeriksa sesi pengelola...</p>
       </div>
     );
@@ -310,149 +395,587 @@ export function AdminPanel({
     );
   }
 
-  const navTabs: Array<{
-    id: AdminTab;
-    icon: typeof Inbox;
-    label: string;
-    count?: number;
+  const navGroups: Array<{
+    groupLabel: string;
+    items: Array<{
+      id: AdminTab;
+      icon: typeof Inbox;
+      label: string;
+      count?: number;
+    }>;
   }> = [
-    ...(isBootstrapAdmin
-      ? [{ id: 'inquiries' as const, icon: Inbox, label: 'Prospek Masuk', count: inquiryStats.baru }]
-      : []),
-    { id: 'units', icon: Building2, label: 'Unit & Tur 360°', count: units.length },
-    { id: 'gallery', icon: ImageIcon, label: 'Galeri Kawasan', count: galleryItems.length },
-    { id: 'articles', icon: FileText, label: 'Blog & Berita', count: articles.length },
-    { id: 'faqs', icon: HelpCircle, label: 'FAQ Pembeli', count: faqs.length },
+    {
+      groupLabel: 'Utama',
+      items: [
+        { id: 'overview', icon: LayoutDashboard, label: 'Ringkasan' },
+        ...(isBootstrapAdmin
+          ? [
+              {
+                id: 'inquiries' as const,
+                icon: Inbox,
+                label: 'Prospek Masuk',
+                count: inquiryStats.baru,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      groupLabel: 'Katalog & Konten',
+      items: [
+        { id: 'units', icon: Building2, label: 'Unit & Tur 360°', count: units.length },
+        { id: 'gallery', icon: ImageIcon, label: 'Galeri Kawasan', count: galleryItems.length },
+        { id: 'articles', icon: FileText, label: 'Blog & Berita', count: articles.length },
+        { id: 'faqs', icon: HelpCircle, label: 'FAQ Pembeli', count: faqs.length },
+      ],
+    },
     ...(isAdminRole
       ? [
           {
-            id: 'users' as const,
-            icon: Users,
-            label: 'Pengguna',
-            count: allUsers.length > 0 ? allUsers.length : undefined,
+            groupLabel: 'Sistem & Akses',
+            items: [
+              {
+                id: 'users' as const,
+                icon: Users,
+                label: 'Pengguna',
+                count: allUsers.length > 0 ? allUsers.length : undefined,
+              },
+              { id: 'settings' as const, icon: Settings, label: 'Peta & Pengaturan' },
+            ],
           },
-          { id: 'settings' as const, icon: Settings, label: 'Peta & Pengaturan' },
         ]
       : []),
   ];
 
-  return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#FAF8F4] flex flex-col lg:flex-row">
-      {/* Sidebar Navigation (240px–260px) */}
-      <aside className="w-full lg:w-64 bg-[#F2EFE9] border-b lg:border-b-0 lg:border-r border-[#E3DDD3] p-5 flex flex-col justify-between shrink-0">
-        <div>
-          <div className="pb-4 mb-4 border-b border-[#E3DDD3]">
-            <p className="text-[11px] font-mono text-[#9A6B3F]">
-              {effectiveRole === 'admin' ? 'Administrator CMS' : 'Staf Pemasaran & Konten'}
-            </p>
-            <p className="text-sm font-semibold text-[#1C1B18] truncate mt-0.5">
-              {userProfile?.displayName || user.displayName || user.email}
-            </p>
-            <p className="text-[11px] text-[#666159] truncate">{user.email}</p>
+  const handleSelectTab = (tabId: AdminTab) => {
+    setActiveTab(tabId);
+    setMobileNavOpen(false);
+  };
+
+  const renderSidebarInner = () => (
+    <>
+      <div className="space-y-6">
+        {/* Dedicated Admin Portal Brand Lockup */}
+        <div className="pb-4 border-b border-[#E3DDD3] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            {settings.logoUrl ? (
+              <img
+                src={settings.logoUrl}
+                alt={settings.developerName}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-lg object-cover border border-[#E3DDD3] shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-lg bg-[#1C1B18] text-[#FAF8F4] flex items-center justify-center font-display text-base font-semibold shrink-0">
+                {settings.developerName.slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="font-display text-base font-semibold text-[#1C1B18] truncate leading-tight">
+                {settings.developerName}
+              </p>
+              <p className="text-[11px] font-mono text-[#9A6B3F] mt-0.5">Portal Pengelola</p>
+            </div>
           </div>
-
-          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-            {navTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-[#1C1B18] text-[#FAF8F4]'
-                      : 'text-[#666159] hover:bg-[#EAE4D8] hover:text-[#1C1B18]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4" />
-                    <span>{tab.label}</span>
-                  </span>
-                  {typeof tab.count === 'number' && (
-                    <span
-                      className={`font-mono text-[11px] tabular-nums ${
-                        active ? 'text-[#D6C2A8]' : 'text-[#666159]'
-                      }`}
-                    >
-                      {tab.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="hidden lg:flex flex-col gap-2 pt-6 border-t border-[#E3DDD3]">
           <button
             type="button"
-            onClick={onExitAdmin}
-            className="w-full inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#1C1B18] bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:bg-white cursor-pointer"
+            aria-label="Tutup menu navigasi"
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-[#666159] hover:text-[#1C1B18] hover:bg-[#EAE4D8] cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Lihat Situs Publik</span>
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav aria-label="Navigasi Portal Admin" className="space-y-5">
+          {navGroups.map((group) => (
+            <div key={group.groupLabel}>
+              <p className="px-3 mb-1.5 text-[11px] font-medium text-[#666159]">
+                {group.groupLabel}
+              </p>
+              <div className="space-y-1">
+                {group.items.map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleSelectTab(tab.id)}
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#1C1B18] text-[#FAF8F4]'
+                          : 'text-[#524E46] hover:bg-[#EAE4D8] hover:text-[#1C1B18]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{tab.label}</span>
+                      </span>
+                      {typeof tab.count === 'number' && (
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            active ? 'text-[#D6C2A8]' : 'text-[#666159]'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </div>
+
+      {/* Bottom Profile & Session Controls */}
+      <div className="pt-5 mt-6 border-t border-[#E3DDD3] space-y-3">
+        <div className="px-1">
+          <p className="text-xs font-semibold text-[#1C1B18] truncate">
+            {userProfile?.displayName || user.displayName || user.email}
+          </p>
+          <p className="text-[11px] text-[#666159] truncate mt-0.5">
+            {effectiveRole === 'admin' ? 'Administrator' : 'Staf Konten'} · {user.email}
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileNavOpen(false);
+              onExitAdmin();
+            }}
+            className="w-full inline-flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-[#1C1B18] bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:bg-white transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ExternalLink className="w-3.5 h-3.5 text-[#9A6B3F]" />
+              <span>Lihat Situs</span>
+            </span>
           </button>
           <button
             type="button"
-            onClick={onLogout}
-            className="w-full inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#B42318] hover:bg-[#FCECEB] rounded-xl cursor-pointer"
+            onClick={() => {
+              setMobileNavOpen(false);
+              onLogout();
+            }}
+            className="w-full inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#B42318] hover:bg-[#FCECEB] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Keluar Sesi Admin</span>
           </button>
         </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F4] flex flex-col lg:flex-row">
+      {/* Desktop Dedicated Light Warm Sidebar */}
+      <aside className="hidden lg:flex lg:w-[260px] lg:sticky lg:top-0 lg:h-screen bg-[#F2EFE9] border-r border-[#E3DDD3] p-5 flex-col justify-between shrink-0 overflow-y-auto">
+        {renderSidebarInner()}
       </aside>
 
-      {/* Main Workspace Viewport */}
-      <main className="flex-1 p-5 md:p-8 max-w-6xl">
-        {/* Contextual Breadcrumb Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 mb-6 border-b border-[#E3DDD3]">
-          <div>
-            <p className="text-xs font-mono text-[#666159]">
-              Admin / {TAB_LABELS[activeTab]}
-            </p>
-            <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
-              {TAB_LABELS[activeTab]}
-            </h1>
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Admin"
+        >
+          <div
+            className="fixed inset-0 bg-[#1C1B18]/45"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full bg-[#F2EFE9] border-r border-[#E3DDD3] p-5 flex flex-col justify-between overflow-y-auto">
+            {renderSidebarInner()}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Dedicated Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Sticky Dedicated Admin Top Header */}
+        <header className="sticky top-0 z-20 h-16 bg-[#FAF8F4]/95 backdrop-blur-sm border-b border-[#E3DDD3] px-5 md:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Buka menu navigasi admin"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden w-9 h-9 rounded-lg bg-[#F2EFE9] border border-[#E3DDD3] flex items-center justify-center text-[#1C1B18] shrink-0 cursor-pointer"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <span className="font-mono text-[#666159] hidden sm:inline whitespace-nowrap">
+                Portal Admin
+              </span>
+              <span className="text-[#C7BCAA] hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="font-semibold text-[#1C1B18] truncate">
+                {TAB_LABELS[activeTab]}
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             {!isFirestoreSeeded && (
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={handleSeedDatabase}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Database className="w-3.5 h-3.5" />
-                <span>Simpan Data Awal ke Firestore</span>
+                <span className="hidden sm:inline">Sinkronkan Data Awal</span>
               </button>
             )}
             <button
               type="button"
               onClick={onExitAdmin}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F2EFE9] border border-[#E3DDD3] text-xs font-semibold rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F2EFE9] border border-[#E3DDD3] text-[#1C1B18] text-xs font-medium rounded-lg hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Ke Publik</span>
+              <ExternalLink className="w-3.5 h-3.5 text-[#9A6B3F]" />
+              <span>Lihat Situs</span>
             </button>
           </div>
-        </div>
+        </header>
 
-        {statusNotice && (
-          <div
-            className={`mb-6 p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-              statusNotice.type === 'ok'
-                ? 'bg-[#E9F3EC] border-[#B9D8C2] text-[#1E4F2C]'
-                : 'bg-[#FCECEB] border-[#F2C6C2] text-[#B42318]'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusNotice.text}</span>
+        {/* Main Workspace Content */}
+        <main className="flex-1 p-5 md:p-8 max-w-6xl w-full">
+          {/* Page Title Strip */}
+          <div className="pb-5 mb-6 border-b border-[#E3DDD3] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <h1 className="font-display text-3xl font-semibold text-[#1C1B18] text-balance">
+                {activeTab === 'overview'
+                  ? `Ringkasan Operasional`
+                  : TAB_LABELS[activeTab]}
+              </h1>
+              <p className="text-xs text-[#666159] mt-1">
+                {effectiveRole === 'admin' ? 'Administrator Utama' : 'Staf Pemasaran & Konten'}
+                <span className="mx-1.5" aria-hidden="true">
+                  ·
+                </span>
+                <span>{settings.developerName}</span>
+              </p>
+            </div>
           </div>
-        )}
+
+          {statusNotice && (
+            <div
+              className={`mb-6 p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                statusNotice.type === 'ok'
+                  ? 'bg-[#E9F3EC] border-[#B9D8C2] text-[#1E4F2C]'
+                  : 'bg-[#FCECEB] border-[#F2C6C2] text-[#B42318]'
+              }`}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusNotice.text}</span>
+            </div>
+          )}
+
+          {/* TAB 0: OVERVIEW / RINGKASAN */}
+          {activeTab === 'overview' && (
+            <div className="space-y-8">
+              {/* 4-Column KPI Summary Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                  <span className="block text-xs text-[#666159]">Koleksi Unit Hunian</span>
+                  <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
+                    {units.length} Unit
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    {overviewMetrics.availableUnits} Tersedia · {overviewMetrics.limitedOrSoldUnits}{' '}
+                    Terbatas/Terjual
+                  </span>
+                </div>
+
+                {isBootstrapAdmin ? (
+                  <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                    <span className="block text-xs text-[#666159]">Prospek Kunjungan</span>
+                    <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
+                      {inquiryStats.total} Pesan
+                    </span>
+                    <span className="text-xs text-[#666159] mt-1 block">
+                      {inquiryStats.baru} Baru · {inquiryStats.survei} Jadwal Survei
+                    </span>
+                  </div>
+                ) : (
+                  <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                    <span className="block text-xs text-[#666159]">Tur Virtual 360°</span>
+                    <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
+                      {overviewMetrics.totalTourRooms} Ruang
+                    </span>
+                    <span className="text-xs text-[#666159] mt-1 block">
+                      Panorama aktif di {units.length} tipe unit
+                    </span>
+                  </div>
+                )}
+
+                <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                  <span className="block text-xs text-[#666159]">Jurnal & Artikel</span>
+                  <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
+                    {articles.length} Artikel
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    {overviewMetrics.publishedArticles} Terbit · {overviewMetrics.draftArticles} Draf
+                  </span>
+                </div>
+
+                <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                  <span className="block text-xs text-[#666159]">Galeri & Panduan</span>
+                  <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
+                    {galleryItems.length} Foto
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    {overviewMetrics.publishedFaqs} FAQ Aktif · {mapPoints.length} Titik Peta
+                  </span>
+                </div>
+              </div>
+
+              {/* Quick Actions Bar */}
+              <div className="space-y-3">
+                <h2 className="font-display text-xl font-semibold text-[#1C1B18]">Aksi Cepat</h2>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={openNewUnitEditor}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-xl hover:bg-[#7D5530] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Tambah Unit Baru</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openNewArticleEditor}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-[#E3DDD3] text-[#1C1B18] text-xs font-semibold rounded-xl hover:bg-[#F2EFE9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-[#9A6B3F]" />
+                    <span>Tulis Artikel Baru</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openNewGalleryEditor}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-[#E3DDD3] text-[#1C1B18] text-xs font-semibold rounded-xl hover:bg-[#F2EFE9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ImageIcon className="w-4 h-4 text-[#9A6B3F]" />
+                    <span>Tambah Foto Galeri</span>
+                  </button>
+                  {isBootstrapAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('inquiries')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-[#E3DDD3] text-[#1C1B18] text-xs font-semibold rounded-xl hover:bg-[#F2EFE9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Inbox className="w-4 h-4 text-[#9A6B3F]" />
+                      <span>Tinjau Prospek ({inquiryStats.baru})</span>
+                    </button>
+                  )}
+                  {isAdminRole && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-[#E3DDD3] text-[#1C1B18] text-xs font-semibold rounded-xl hover:bg-[#F2EFE9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Settings className="w-4 h-4 text-[#9A6B3F]" />
+                      <span>Pengaturan Situs</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Two-Column Operational Overview */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Left Column: Latest Inquiries (Admin) or Units Snapshot (Staff) */}
+                <div className="lg:col-span-7 bg-white border border-[#E3DDD3] rounded-2xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#E3DDD3] flex items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-[#1C1B18]">
+                        {isBootstrapAdmin
+                          ? 'Prospek Kunjungan Terbaru'
+                          : 'Ringkasan Ketersediaan Unit'}
+                      </h2>
+                      <p className="text-xs text-[#666159] mt-0.5">
+                        {isBootstrapAdmin
+                          ? 'Permintaan survei dan konsultasi terbaru dari situs publik.'
+                          : 'Daftar harga resmi dan jumlah ruang tur virtual per unit.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(isBootstrapAdmin ? 'inquiries' : 'units')}
+                      className="text-xs font-semibold text-[#9A6B3F] hover:text-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Lihat Semua
+                    </button>
+                  </div>
+
+                  {isBootstrapAdmin ? (
+                    inquiries.length === 0 ? (
+                      <div className="p-8 text-center">
+                        <p className="text-sm font-medium text-[#1C1B18]">
+                          Belum ada prospek kunjungan masuk
+                        </p>
+                        <p className="text-xs text-[#666159] mt-1">
+                          Pengajuan jadwal kunjungan dari formulir publik akan muncul otomatis di
+                          sini.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                              <th className="py-2.5 px-4">Calon Pembeli</th>
+                              <th className="py-2.5 px-4">Minat Unit</th>
+                              <th className="py-2.5 px-4">Tanggal</th>
+                              <th className="py-2.5 px-4">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                            {inquiries.slice(0, 5).map((inq) => (
+                              <tr key={inq.id} className="hover:bg-[#FAF8F4]">
+                                <td className="py-3 px-4">
+                                  <p className="font-semibold text-[#1C1B18]">{inq.fullName}</p>
+                                  <p className="font-mono text-[11px] text-[#666159]">
+                                    {inq.phone}
+                                  </p>
+                                </td>
+                                <td className="py-3 px-4 text-[#1C1B18]">
+                                  <p className="font-medium">{inq.interestedUnit}</p>
+                                  {inq.preferredDate && (
+                                    <p className="font-mono text-[11px] text-[#9A6B3F]">
+                                      Survei: {formatDateDdMmmYyyy(inq.preferredDate, inq.preferredDate)}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 font-mono tabular-nums text-[#666159] whitespace-nowrap">
+                                  {formatFirestoreDate(inq.createdAt)}
+                                </td>
+                                <td className="py-3 px-4 font-medium text-[#1C1B18] whitespace-nowrap">
+                                  {inq.status}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                            <th className="py-2.5 px-4">Unit</th>
+                            <th className="py-2.5 px-4">Harga</th>
+                            <th className="py-2.5 px-4">Status</th>
+                            <th className="py-2.5 px-4 text-right">Aksi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                          {units.slice(0, 5).map((u) => (
+                            <tr key={u.id} className="hover:bg-[#FAF8F4]">
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-[#1C1B18]">{u.name}</p>
+                                <p className="text-[11px] text-[#666159]">
+                                  {u.cluster} · {u.virtualTourRooms.length} Ruang 360°
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 font-mono tabular-nums text-[#1C1B18] whitespace-nowrap">
+                                {formatIdr(u.priceIdr)}
+                              </td>
+                              <td className="py-3 px-4 font-medium text-[#1C1B18] whitespace-nowrap">
+                                {u.status}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsNewUnit(false);
+                                    setEditingUnit(u);
+                                    setActiveTab('units');
+                                  }}
+                                  className="px-2.5 py-1 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Column: Clean Hairline Portal Summary */}
+                <div className="lg:col-span-5 bg-white border border-[#E3DDD3] rounded-2xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#E3DDD3]">
+                    <h2 className="font-display text-xl font-semibold text-[#1C1B18]">
+                      Kelengkapan Konten & Layanan
+                    </h2>
+                    <p className="text-xs text-[#666159] mt-0.5">
+                      Ikhtisar data aktif yang tampil di halaman publik.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-[#E3DDD3] text-xs">
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <span className="text-[#666159]">Unit Tersedia</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                        {overviewMetrics.availableUnits} / {units.length} Unit
+                      </span>
+                    </div>
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <span className="text-[#666159]">Total Panorama Tur 360°</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                        {overviewMetrics.totalTourRooms} Ruang
+                      </span>
+                    </div>
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <span className="text-[#666159]">Konsultan Marketing Unit</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                        {(settings.marketingContacts ?? []).length} Kontak
+                      </span>
+                    </div>
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <span className="text-[#666159]">FAQ Terbit & Titik Peta</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                        {overviewMetrics.publishedFaqs} FAQ · {mapPoints.length} Titik
+                      </span>
+                    </div>
+                    {isAdminRole && (
+                      <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                        <span className="text-[#666159]">Akun Tim Pengelola</span>
+                        <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                          {allUsers.length} Pengguna
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-5 py-4 bg-[#F2EFE9]/60 border-t border-[#E3DDD3] flex items-center justify-between gap-3">
+                    <span className="text-xs text-[#666159]">
+                      Perubahan tersimpan langsung ke situs.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onExitAdmin}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9A6B3F] hover:text-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Lihat Situs</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* TAB 1: INQUIRIES */}
         {activeTab === 'inquiries' && (
@@ -607,39 +1130,8 @@ export function AdminPanel({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setIsNewUnit(true);
-                  setEditingUnit({
-                    id: slugifyId('unit', 'hunian-baru'),
-                    name: '',
-                    cluster: 'Klaster Arsa',
-                    typeLabel: 'Tipe 120/144',
-                    priceIdr: 2200000000,
-                    landAreaSqm: 120,
-                    buildingAreaSqm: 144,
-                    bedrooms: 3,
-                    bathrooms: 3,
-                    carports: 2,
-                    status: 'Tersedia',
-                    heroImage: IMG_UNIT_ARSA,
-                    galleryImages: [IMG_UNIT_ARSA, IMG_PANO_LIVING],
-                    description:
-                      'Hunian tropis kontemporer dengan pencahayaan alami maksimal dan tata ruang terbuka.',
-                    highlights: ['Sertifikat Hak Milik (SHM)', 'Plafon tinggi 3,6 meter'],
-                    virtualTourRooms: [
-                      {
-                        roomId: `room-${Date.now()}-1`,
-                        roomName: 'Ruang Tamu Utama',
-                        panoramaUrl: IMG_PANO_LIVING,
-                        description: 'Ruang keluarga terbuka menghadap taman samping.',
-                        initialYawDeg: 0,
-                        hotspots: [],
-                      },
-                    ],
-                    featured: true,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+                onClick={openNewUnitEditor}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Unit Baru</span>
@@ -1118,18 +1610,8 @@ export function AdminPanel({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setIsNewGallery(true);
-                  setEditingGallery({
-                    id: slugifyId('gal', 'foto'),
-                    title: '',
-                    category: 'Eksterior',
-                    imageUrl: IMG_CLUBHOUSE,
-                    caption: '',
-                    order: galleryItems.length + 1,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+                onClick={openNewGalleryEditor}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Foto Galeri</span>
@@ -1295,21 +1777,8 @@ export function AdminPanel({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setIsNewArticle(true);
-                  setEditingArticle({
-                    id: slugifyId('art', 'berita'),
-                    title: '',
-                    category: 'Pembaruan Proyek',
-                    excerpt: '',
-                    content: '',
-                    coverImage: IMG_CLUBHOUSE,
-                    authorName: 'Tim Editorial Kemala Nawasena',
-                    readTimeMinutes: 4,
-                    published: true,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+                onClick={openNewArticleEditor}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tulis Artikel Baru</span>
@@ -2394,7 +2863,8 @@ export function AdminPanel({
             </section>
           </div>
         )}
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

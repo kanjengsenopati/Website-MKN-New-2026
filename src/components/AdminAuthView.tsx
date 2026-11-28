@@ -130,9 +130,9 @@ export function AdminAuthView({
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] grid grid-cols-1 lg:grid-cols-12 bg-[#FAF8F4]">
+    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-[#FAF8F4]">
       {/* Left Column: Architectural Editorial Showcase */}
-      <div className="lg:col-span-6 relative bg-[#1C1B18] text-[#FAF8F4] overflow-hidden flex flex-col justify-between p-8 md:p-12 lg:p-14 min-h-[340px] lg:min-h-full">
+      <div className="lg:col-span-6 relative bg-[#1C1B18] text-[#FAF8F4] overflow-hidden flex flex-col justify-between p-8 md:p-12 lg:p-14 min-h-[300px] lg:min-h-screen">
         <div className="absolute inset-0">
           <ResilientImage
             src={IMG_HERO}
@@ -142,17 +142,27 @@ export function AdminAuthView({
           <div className="absolute inset-0 bg-gradient-to-t from-[#1C1B18] via-[#1C1B18]/75 to-[#1C1B18]/45" />
         </div>
 
-        <div className="relative z-10 flex items-center justify-between">
-          <span className="text-xs font-mono text-[#D6C2A8]">
-            {settings.developerName} · Portal Internal
-          </span>
+        <div className="relative z-10 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {settings.logoUrl && (
+              <img
+                src={settings.logoUrl}
+                alt={settings.developerName}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0"
+              />
+            )}
+            <span className="text-xs font-mono text-[#D6C2A8] truncate">
+              {settings.developerName} · Portal Admin
+            </span>
+          </div>
           <button
             type="button"
             onClick={onExitAdmin}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E5DFD5] hover:text-white cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#E5DFD5] bg-white/5 border border-white/15 rounded-lg hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Situs Publik</span>
+            <span>Lihat Situs</span>
           </button>
         </div>
 
