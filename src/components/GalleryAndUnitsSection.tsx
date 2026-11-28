@@ -226,11 +226,11 @@ export function GalleryAndUnitsSection({
                         </span>
                       </div>
 
-                      <div className="flex items-baseline justify-between gap-4 mb-3">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
                         <h3 className="font-display text-2xl md:text-3xl font-semibold text-[#1C1B18]">
                           {unit.name}
                         </h3>
-                        <span className="font-mono text-base md:text-lg font-medium text-[#9A6B3F] whitespace-nowrap">
+                        <span className="font-mono tabular-nums text-base md:text-lg font-medium text-[#9A6B3F] whitespace-nowrap">
                           {formatIdr(unit.priceIdr)}
                         </span>
                       </div>
@@ -554,9 +554,9 @@ export function GalleryAndUnitsSection({
 
                     <div className="space-y-4">
                       <div>
-                        <div className="flex justify-between text-xs mb-1.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs mb-1.5">
                           <span className="text-[#666159]">Uang Muka (DP)</span>
-                          <span className="font-mono font-semibold text-[#1C1B18]">
+                          <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
                             {dpPercent}% ({formatIdr(selectedUnit.priceIdr * (dpPercent / 100))})
                           </span>
                         </div>

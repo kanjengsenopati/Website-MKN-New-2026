@@ -1,54 +1,89 @@
+const INDONESIAN_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+export function formatThousandDots(amount: number): string {
+  if (!Number.isFinite(amount)) return '0';
+  const rounded = Math.round(amount);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = Math.abs(rounded).toString();
+  return `${sign}${digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
+}
+
+export function parseNominalDigits(raw: string): number {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return 0;
+  const parsed = Number(digits);
+  return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+}
+
+export function formatNominalInput(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '';
+  return formatThousandDots(amount);
+}
+
 export function formatIdr(amount: number): string {
-  if (amount >= 1_000_000_000) {
-    const bio = amount / 1_000_000_000;
-    return `Rp ${bio.toLocaleString('id-ID', {
-      minimumFractionDigits: bio % 1 === 0 ? 0 : 2,
-      maximumFractionDigits: 2,
-    })} M`;
-  }
-  return `Rp ${amount.toLocaleString('id-ID')}`;
+  return `Rp ${formatThousandDots(amount)}`;
 }
 
 export function formatIdrFull(amount: number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(amount);
+  return `Rp ${formatThousandDots(amount)}`;
 }
 
-export function formatFirestoreDate(value: unknown): string {
-  if (!value) return 'Baru saja';
+function parseDateValue(value: unknown): Date | null {
+  if (!value) return null;
   try {
     if (typeof value === 'object' && value !== null && 'toDate' in value) {
       const date = (value as { toDate: () => Date }).toDate();
-      return date.toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-      });
+      return Number.isNaN(date.getTime()) ? null : date;
     }
     if (value instanceof Date) {
-      return value.toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-      });
+      return Number.isNaN(value.getTime()) ? null : value;
+    }
+    if (typeof value === 'number') {
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? null : date;
     }
     if (typeof value === 'string') {
-      const parsed = new Date(value);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toLocaleDateString('id-ID', {
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-        });
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+      if (ymdMatch) {
+        const [, yearStr, monthStr, dayStr] = ymdMatch;
+        const localDate = new Date(Number(yearStr), Number(monthStr) - 1, Number(dayStr));
+        return Number.isNaN(localDate.getTime()) ? null : localDate;
       }
+      const parsed = new Date(trimmed);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
   } catch {
-    return 'Baru saja';
+    return null;
   }
-  return 'Baru saja';
+  return null;
+}
+
+export function formatDateDdMmmYyyy(value: unknown, fallback = 'Baru saja'): string {
+  const date = parseDateValue(value);
+  if (!date) return fallback;
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = INDONESIAN_MONTHS_SHORT[date.getMonth()] ?? 'Jan';
+  const year = date.getFullYear();
+  return `${day}-${month}-${year}`;
+}
+
+export function formatFirestoreDate(value: unknown): string {
+  return formatDateDdMmmYyyy(value, 'Baru saja');
 }
 
 export function slugifyId(prefix: string, raw: string): string {
@@ -107,4 +142,3 @@ export function buildUnitWhatsAppUrl(
   );
   return `https://wa.me/${normalized}?text=${text}`;
 }
-

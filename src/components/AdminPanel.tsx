@@ -44,12 +44,14 @@ import {
   updateInquiryStatus,
 } from '../lib/apiService';
 import {
+  formatDateDdMmmYyyy,
   formatFirestoreDate,
   formatIdr,
   formatWhatsAppDisplay,
   normalizeWhatsAppNumber,
   slugifyId,
 } from '../lib/formatters';
+import { NominalInput } from './NominalInput';
 import {
   estimateUnitPayloadBytes,
   formatBytesLabel,
@@ -531,7 +533,7 @@ export function AdminPanel({
                           <p className="font-medium text-[#1C1B18]">{inq.interestedUnit}</p>
                           {inq.preferredDate && (
                             <p className="font-mono text-[11px] text-[#9A6B3F] mt-0.5">
-                              Survei: {inq.preferredDate}
+                              Survei: {formatDateDdMmmYyyy(inq.preferredDate, inq.preferredDate)}
                             </p>
                           )}
                         </td>
@@ -696,13 +698,12 @@ export function AdminPanel({
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">Harga (IDR) *</label>
-                    <input
-                      type="number"
+                    <NominalInput
+                      ariaLabel="Harga unit dalam Rupiah"
                       value={editingUnit.priceIdr}
-                      onChange={(e) =>
-                        setEditingUnit({ ...editingUnit, priceIdr: Number(e.target.value) })
+                      onChange={(nextPrice) =>
+                        setEditingUnit({ ...editingUnit, priceIdr: nextPrice })
                       }
-                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
                     />
                   </div>
                   <div>

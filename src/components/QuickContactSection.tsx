@@ -1,6 +1,7 @@
 import { CheckCircle2, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { submitInquiry } from '../lib/apiService';
+import { formatDateDdMmmYyyy } from '../lib/formatters';
 import type { SiteSettings, Unit } from '../types';
 
 interface QuickContactSectionProps {
@@ -231,6 +232,11 @@ export function QuickContactSection({
                     onChange={(e) => setPreferredDate(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#E3DDD3] rounded-lg text-[#1C1B18] focus:outline-none focus:border-[#9A6B3F]"
                   />
+                  {preferredDate && (
+                    <p className="mt-1 text-[11px] font-mono text-[#9A6B3F]">
+                      Jadwal dipilih: {formatDateDdMmmYyyy(preferredDate, preferredDate)}
+                    </p>
+                  )}
                 </div>
               </div>
 
