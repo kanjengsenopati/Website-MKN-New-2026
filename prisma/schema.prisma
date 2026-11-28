@@ -1,0 +1,123 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  uid          String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String?
+  displayName  String
+  role         String   @default("pengguna") // admin, staf, pengguna
+  status       String   @default("aktif")  // aktif, nonaktif
+  department   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Unit {
+  id                String   @id
+  name              String
+  cluster           String
+  typeLabel         String
+  priceIdr          Float
+  landAreaSqm       Float
+  buildingAreaSqm   Float
+  bedrooms          Int
+  bathrooms         Int
+  carports          Int
+  status            String   // Tersedia, Terbatas, Terjual
+  heroImage         String
+  galleryImages     String[]
+  description       String
+  highlights        String[]
+  virtualTourRooms  Json
+  featured          Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model GalleryItem {
+  id        String   @id
+  title     String
+  category  String   // Eksterior, Interior, Fasilitas, Progres
+  imageUrl  String
+  caption   String
+  unitRefId String?
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model Article {
+  id              String   @id
+  title           String
+  category        String   // Pembaruan Proyek, Edukasi Properti, Tips KPR & Legalitas
+  excerpt         String
+  content         String
+  coverImage      String
+  authorName      String
+  readTimeMinutes Int      @default(3)
+  published       Boolean  @default(true)
+  publishedAt     DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model FaqItem {
+  id        String   @id
+  question  String
+  answer    String
+  category  String   // Simulasi KPR, Booking Fee, Kunjungan Lokasi
+  ctaType   String   // none, kpr, tour360, kontak
+  ctaLabel  String?
+  order     Int      @default(1)
+  published Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model MapPoint {
+  id            String   @id
+  name          String
+  category      String   // Klaster, Transportasi, Kesehatan, Pendidikan, Komersial
+  mapLayer      String   // regional, masterplan
+  xPercent      Float
+  yPercent      Float
+  distanceLabel String
+  travelMinutes Int
+  description   String
+}
+
+model SiteSettings {
+  id                  String   @id @default("siteConfig")
+  developerName       String
+  logoUrl             String?
+  tagline             String
+  heroHeadline        String
+  heroSubheadline     String
+  officeAddress       String
+  whatsappNumber      String
+  marketingContacts   Json?
+  contactEmail        String
+  operatingHours      String
+  mapsExternalUrl     String
+  unitsDeliveredLabel String
+  masterplanAreaLabel String
+  greenSpaceLabel     String
+  updatedAt           DateTime @updatedAt
+}
+
+model Inquiry {
+  id            String   @id
+  fullName      String
+  phone         String
+  email         String
+  interestedUnit String
+  preferredDate String?
+  message       String
+  status        String   @default("Baru") // Baru, Dihubungi, Jadwal Survei, Selesai
+  createdAt     DateTime @default(now())
+}

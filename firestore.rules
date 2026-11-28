@@ -1,0 +1,432 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection health check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // 2. Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'syswebcosmg@gmail.com' ||
+        request.auth.token.email == 'admin-mkn@gmail.com'
+      );
+    }
+
+    function hasActiveUserProfile(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.status == 'aktif';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isSignedIn() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (hasActiveUserProfile(request.auth.uid) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+        )
+      );
+    }
+
+    function isStaffOrAdmin() {
+      return isAdmin() || (
+        isSignedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'staf']
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUnit(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'cluster', 'typeLabel', 'priceIdr',
+        'landAreaSqm', 'buildingAreaSqm', 'bedrooms', 'bathrooms',
+        'carports', 'status', 'heroImage', 'galleryImages',
+        'description', 'highlights', 'virtualTourRooms',
+        'featured', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'name', 'cluster', 'typeLabel', 'priceIdr',
+        'landAreaSqm', 'buildingAreaSqm', 'bedrooms', 'bathrooms',
+        'carports', 'status', 'heroImage', 'galleryImages',
+        'description', 'highlights', 'virtualTourRooms',
+        'featured', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+      data.cluster is string && data.cluster.size() >= 2 && data.cluster.size() <= 80 &&
+      data.typeLabel is string && data.typeLabel.size() >= 2 && data.typeLabel.size() <= 60 &&
+      data.priceIdr is number && data.priceIdr >= 0 &&
+      data.landAreaSqm is number && data.landAreaSqm > 0 &&
+      data.buildingAreaSqm is number && data.buildingAreaSqm > 0 &&
+      data.bedrooms is number && data.bedrooms >= 1 &&
+      data.bathrooms is number && data.bathrooms >= 1 &&
+      data.carports is number && data.carports >= 0 &&
+      data.status in ['Tersedia', 'Terbatas', 'Terjual'] &&
+      data.heroImage is string && data.heroImage.size() >= 1 && data.heroImage.size() <= 350000 &&
+      data.galleryImages is list && data.galleryImages.size() <= 16 &&
+      (data.galleryImages.size() == 0 || data.galleryImages[0] is string) &&
+      data.description is string && data.description.size() >= 10 && data.description.size() <= 2500 &&
+      data.highlights is list && data.highlights.size() <= 12 &&
+      (data.highlights.size() == 0 || data.highlights[0] is string) &&
+      data.virtualTourRooms is list && data.virtualTourRooms.size() <= 10 &&
+      (data.virtualTourRooms.size() == 0 || data.virtualTourRooms[0] is map) &&
+      data.featured is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'category', 'imageUrl', 'caption', 'order', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'title', 'category', 'imageUrl', 'caption', 'unitRefId', 'order', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+      data.category in ['Eksterior', 'Interior', 'Fasilitas', 'Progres'] &&
+      data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 350000 &&
+      data.caption is string && data.caption.size() >= 2 && data.caption.size() <= 300 &&
+      (!('unitRefId' in data) || (data.unitRefId is string && data.unitRefId.size() <= 128)) &&
+      data.order is number &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidArticle(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'category', 'excerpt', 'content',
+        'coverImage', 'authorName', 'readTimeMinutes',
+        'published', 'publishedAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'title', 'category', 'excerpt', 'content',
+        'coverImage', 'authorName', 'readTimeMinutes',
+        'published', 'publishedAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.title is string && data.title.size() >= 4 && data.title.size() <= 160 &&
+      data.category in ['Pembaruan Proyek', 'Edukasi Properti', 'Tips KPR & Legalitas'] &&
+      data.excerpt is string && data.excerpt.size() >= 10 && data.excerpt.size() <= 360 &&
+      data.content is string && data.content.size() >= 20 && data.content.size() <= 12000 &&
+      data.coverImage is string && data.coverImage.size() >= 1 && data.coverImage.size() <= 350000 &&
+      data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+      data.readTimeMinutes is number && data.readTimeMinutes >= 1 && data.readTimeMinutes <= 60 &&
+      data.published is bool &&
+      data.publishedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidFaqItem(data) {
+      return data.keys().hasAll([
+        'id', 'question', 'answer', 'category', 'ctaType', 'order', 'published', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'question', 'answer', 'category', 'ctaType', 'ctaLabel', 'order', 'published', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.question is string && data.question.size() >= 6 && data.question.size() <= 200 &&
+      data.answer is string && data.answer.size() >= 15 && data.answer.size() <= 2000 &&
+      data.category in ['Simulasi KPR', 'Booking Fee', 'Kunjungan Lokasi'] &&
+      data.ctaType in ['none', 'kpr', 'tour360', 'kontak'] &&
+      (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 80)) &&
+      data.order is number && data.order >= 1 &&
+      data.published is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMapPoint(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'category', 'mapLayer', 'xPercent',
+        'yPercent', 'distanceLabel', 'travelMinutes', 'description'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'name', 'category', 'mapLayer', 'xPercent',
+        'yPercent', 'distanceLabel', 'travelMinutes', 'description'
+      ]) &&
+      isValidId(data.id) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+      data.category in ['Klaster', 'Transportasi', 'Kesehatan', 'Pendidikan', 'Komersial'] &&
+      data.mapLayer in ['regional', 'masterplan'] &&
+      data.xPercent is number && data.xPercent >= 0 && data.xPercent <= 100 &&
+      data.yPercent is number && data.yPercent >= 0 && data.yPercent <= 100 &&
+      data.distanceLabel is string && data.distanceLabel.size() >= 1 && data.distanceLabel.size() <= 40 &&
+      data.travelMinutes is number && data.travelMinutes >= 0 &&
+      data.description is string && data.description.size() >= 2 && data.description.size() <= 300;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+        'id', 'fullName', 'phone', 'email', 'interestedUnit',
+        'message', 'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'fullName', 'phone', 'email', 'interestedUnit',
+        'preferredDate', 'message', 'status', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+      data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 &&
+      data.phone.matches('^[0-9+\\-\\s()]{8,24}$') &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+      data.interestedUnit is string && data.interestedUnit.size() >= 1 && data.interestedUnit.size() <= 120 &&
+      (!('preferredDate' in data) || (data.preferredDate is string && data.preferredDate.size() <= 40)) &&
+      data.message is string && data.message.size() >= 3 && data.message.size() <= 1200 &&
+      data.status in ['Baru', 'Dihubungi', 'Jadwal Survei', 'Selesai'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidMarketingContactItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'name', 'whatsappNumber']) &&
+        item.keys().hasOnly(['id', 'name', 'whatsappNumber']) &&
+        isValidId(item.id) &&
+        item.name is string && item.name.size() >= 2 && item.name.size() <= 80 &&
+        item.whatsappNumber is string && item.whatsappNumber.size() >= 8 && item.whatsappNumber.size() <= 20 &&
+        item.whatsappNumber.matches('^[0-9]{8,20}$');
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+        'developerName', 'tagline', 'heroHeadline', 'heroSubheadline',
+        'officeAddress', 'whatsappNumber', 'contactEmail', 'operatingHours',
+        'mapsExternalUrl', 'unitsDeliveredLabel', 'masterplanAreaLabel',
+        'greenSpaceLabel', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'developerName', 'logoUrl', 'tagline', 'heroHeadline', 'heroSubheadline',
+        'officeAddress', 'whatsappNumber', 'marketingContacts', 'contactEmail', 'operatingHours',
+        'mapsExternalUrl', 'unitsDeliveredLabel', 'masterplanAreaLabel',
+        'greenSpaceLabel', 'updatedAt'
+      ]) &&
+      data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 80 &&
+      (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 350000)) &&
+      data.tagline is string && data.tagline.size() >= 4 && data.tagline.size() <= 180 &&
+      data.heroHeadline is string && data.heroHeadline.size() >= 4 && data.heroHeadline.size() <= 160 &&
+      data.heroSubheadline is string && data.heroSubheadline.size() >= 10 && data.heroSubheadline.size() <= 400 &&
+      data.officeAddress is string && data.officeAddress.size() >= 5 && data.officeAddress.size() <= 240 &&
+      data.whatsappNumber is string && data.whatsappNumber.size() >= 8 && data.whatsappNumber.size() <= 20 &&
+      data.whatsappNumber.matches('^[0-9]{8,20}$') &&
+      (!('marketingContacts' in data) || (
+        data.marketingContacts is list &&
+        data.marketingContacts.size() <= 15 &&
+        (data.marketingContacts.size() == 0 || isValidMarketingContactItem(data.marketingContacts[0]))
+      )) &&
+      data.contactEmail is string && data.contactEmail.size() >= 5 && data.contactEmail.size() <= 120 &&
+      data.operatingHours is string && data.operatingHours.size() >= 4 && data.operatingHours.size() <= 100 &&
+      data.mapsExternalUrl is string && data.mapsExternalUrl.size() >= 10 && data.mapsExternalUrl.size() <= 300 &&
+      data.unitsDeliveredLabel is string && data.unitsDeliveredLabel.size() >= 1 && data.unitsDeliveredLabel.size() <= 40 &&
+      data.masterplanAreaLabel is string && data.masterplanAreaLabel.size() >= 1 && data.masterplanAreaLabel.size() <= 40 &&
+      data.greenSpaceLabel is string && data.greenSpaceLabel.size() >= 1 && data.greenSpaceLabel.size() <= 40 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'role', 'status', 'department', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100 &&
+      data.role in ['admin', 'staf', 'pengguna'] &&
+      data.status in ['aktif', 'nonaktif'] &&
+      (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.uid == uid &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.role == 'admin' &&
+      data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /units/{unitId} {
+      allow get: if isValidId(unitId);
+      allow list: if true;
+      allow create: if isStaffOrAdmin() && isValidId(unitId) && isValidUnit(incoming()) &&
+        incoming().id == unitId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isStaffOrAdmin() && isValidId(unitId) && isValidUnit(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'cluster', 'typeLabel', 'priceIdr', 'landAreaSqm', 'buildingAreaSqm',
+          'bedrooms', 'bathrooms', 'carports', 'status', 'heroImage', 'galleryImages',
+          'description', 'highlights', 'virtualTourRooms', 'featured', 'updatedAt'
+        ]);
+      allow delete: if isStaffOrAdmin() && isValidId(unitId);
+    }
+
+    match /gallery/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isStaffOrAdmin() && isValidId(itemId) && isValidGalleryItem(incoming()) &&
+        incoming().id == itemId &&
+        incoming().createdAt == request.time;
+      allow update: if isStaffOrAdmin() && isValidId(itemId) && isValidGalleryItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'imageUrl', 'caption', 'unitRefId', 'order'
+        ]);
+      allow delete: if isStaffOrAdmin() && isValidId(itemId);
+    }
+
+    match /articles/{articleId} {
+      allow get: if isValidId(articleId) && (existing().published == true || isStaffOrAdmin());
+      allow list: if resource.data.published == true || isBootstrapAdmin();
+      allow create: if isStaffOrAdmin() && isValidId(articleId) && isValidArticle(incoming()) &&
+        incoming().id == articleId &&
+        incoming().publishedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isStaffOrAdmin() && isValidId(articleId) && isValidArticle(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().publishedAt == existing().publishedAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'excerpt', 'content', 'coverImage',
+          'authorName', 'readTimeMinutes', 'published', 'updatedAt'
+        ]);
+      allow delete: if isStaffOrAdmin() && isValidId(articleId);
+    }
+
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId) && (existing().published == true || isStaffOrAdmin());
+      allow list: if resource.data.published == true || isBootstrapAdmin();
+      allow create: if isStaffOrAdmin() && isValidId(faqId) && isValidFaqItem(incoming()) &&
+        incoming().id == faqId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isStaffOrAdmin() && isValidId(faqId) && isValidFaqItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'question', 'answer', 'category', 'ctaType', 'ctaLabel', 'order', 'published', 'updatedAt'
+        ]);
+      allow delete: if isStaffOrAdmin() && isValidId(faqId);
+    }
+
+    match /mapPoints/{pointId} {
+      allow get: if isValidId(pointId);
+      allow list: if true;
+      allow create: if isStaffOrAdmin() && isValidId(pointId) && isValidMapPoint(incoming()) &&
+        incoming().id == pointId;
+      allow update: if isStaffOrAdmin() && isValidId(pointId) && isValidMapPoint(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'mapLayer', 'xPercent', 'yPercent',
+          'distanceLabel', 'travelMinutes', 'description'
+        ]);
+      allow delete: if isStaffOrAdmin() && isValidId(pointId);
+    }
+
+    // PII Collection: Strictly protected from public reads
+    match /inquiries/{inquiryId} {
+      allow get: if isStaffOrAdmin() && isValidId(inquiryId);
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(inquiryId) && isValidInquiry(incoming()) &&
+        incoming().id == inquiryId &&
+        incoming().status == 'Baru' &&
+        incoming().createdAt == request.time;
+      allow update: if isStaffOrAdmin() && isValidId(inquiryId) && isValidInquiry(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isStaffOrAdmin() && isValidId(inquiryId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create: if isAdmin() && settingId == 'siteConfig' && isValidSiteSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && settingId == 'siteConfig' && isValidSiteSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'developerName', 'logoUrl', 'tagline', 'heroHeadline', 'heroSubheadline',
+          'officeAddress', 'whatsappNumber', 'marketingContacts', 'contactEmail', 'operatingHours',
+          'mapsExternalUrl', 'unitsDeliveredLabel', 'masterplanAreaLabel',
+          'greenSpaceLabel', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // User Management Collection (PII isolated & role-protected)
+    match /users/{uid} {
+      allow get: if request.auth != null && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if request.auth != null && isValidId(uid) && isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (request.auth.uid == uid && (
+            (incoming().role == 'pengguna' && incoming().status == 'aktif') ||
+            (isBootstrapAdmin() && incoming().role == 'admin' && incoming().status == 'aktif')
+          )) ||
+          isAdmin()
+        );
+      allow update: if isValidId(uid) && isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'role', 'status', 'department', 'updatedAt'
+          ])) ||
+          (isSignedIn() && request.auth.uid == uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'department', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin() && isValidId(uid) && request.auth.uid != uid;
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isBootstrapAdmin() && isValidId(uid) && isValidAdminUser(incoming(), uid) &&
+        incoming().createdAt == request.time;
+      allow update: if isBootstrapAdmin() && isValidId(uid) && isValidAdminUser(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email']);
+      allow delete: if isBootstrapAdmin() && isValidId(uid);
+    }
+  }
+}

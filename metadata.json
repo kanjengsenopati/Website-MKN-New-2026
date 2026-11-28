@@ -1,0 +1,8 @@
+{
+  "name": "New Website Kemala Nawasena Residence",
+  "description": "Profil pengembang perumahan modern Nusa Karya Land dengan galeri interaktif, tur virtual 360 derajat, peta lokasi, blog properti, kontak cepat, dan panel admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

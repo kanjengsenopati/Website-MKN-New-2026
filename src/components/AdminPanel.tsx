@@ -1,0 +1,2399 @@
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Building2,
+  CheckCircle2,
+  Compass,
+  Database,
+  FileText,
+  HelpCircle,
+  Image as ImageIcon,
+  Inbox,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Plus,
+  Settings,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  DEFAULT_SITE_SETTINGS,
+  IMG_CLUBHOUSE,
+  IMG_PANO_KITCHEN,
+  IMG_PANO_LIVING,
+  IMG_UNIT_ARSA,
+} from '../data/seedData';
+import {
+  applySalatigaBrandSyncToFirestore,
+  deleteArticle,
+  deleteFaq,
+  deleteGalleryItem,
+  deleteInquiry,
+  deleteMapPoint,
+  deleteUnit,
+  saveArticle,
+  saveFaq,
+  saveGalleryItem,
+  saveMapPoint,
+  saveSiteSettings,
+  saveUnit,
+  seedInitialDatabase,
+  updateInquiryStatus,
+} from '../lib/apiService';
+import {
+  formatFirestoreDate,
+  formatIdr,
+  formatWhatsAppDisplay,
+  normalizeWhatsAppNumber,
+  slugifyId,
+} from '../lib/formatters';
+import {
+  estimateUnitPayloadBytes,
+  formatBytesLabel,
+  MAX_FIRESTORE_DOC_BYTES,
+} from '../lib/imageUpload';
+import {
+  BOOTSTRAP_ADMIN_EMAILS,
+  isBootstrapAdminEmail,
+  MAX_MARKETING_CONTACTS,
+  type Article,
+  type ArticleCategory,
+  type FaqCategory,
+  type FaqCtaType,
+  type FaqItem,
+  type GalleryCategory,
+  type GalleryItem,
+  type Inquiry,
+  type InquiryStatus,
+  type MapCategory,
+  type MapLayer,
+  type MapPoint,
+  type MarketingContact,
+  type SiteSettings,
+  type Unit,
+  type UnitStatus,
+  type UserProfile,
+  type VirtualTourRoom,
+} from '../types';
+import { AdminAuthView } from './AdminAuthView';
+import { AdminImageField } from './AdminImageField';
+import { ResilientImage } from './ResilientImage';
+import { UserManagementTab } from './UserManagementTab';
+
+interface AdminPanelProps {
+  user: UserProfile | null;
+  authReady: boolean;
+  userProfile: UserProfile | null;
+  allUsers: UserProfile[];
+  effectiveRole: 'admin' | 'staf' | null;
+  isFirestoreSeeded: boolean;
+  units: Unit[];
+  galleryItems: GalleryItem[];
+  articles: Article[];
+  faqs: FaqItem[];
+  mapPoints: MapPoint[];
+  inquiries: Inquiry[];
+  settings: SiteSettings;
+  onExitAdmin: () => void;
+  onProfileSynced: (profile: UserProfile) => void;
+  onLogout: () => void;
+}
+
+type AdminTab = 'inquiries' | 'units' | 'gallery' | 'articles' | 'faqs' | 'users' | 'settings';
+
+const TAB_LABELS: Record<AdminTab, string> = {
+  inquiries: 'Prospek Masuk',
+  units: 'Unit & Tur 360°',
+  gallery: 'Galeri Kawasan',
+  articles: 'Blog & Berita',
+  faqs: 'FAQ Pembeli',
+  users: 'Manajemen Pengguna',
+  settings: 'Peta & Pengaturan',
+};
+
+export function AdminPanel({
+  user,
+  authReady,
+  userProfile,
+  allUsers,
+  effectiveRole,
+  isFirestoreSeeded,
+  units,
+  galleryItems,
+  articles,
+  faqs,
+  mapPoints,
+  inquiries,
+  settings,
+  onExitAdmin,
+  onProfileSynced,
+  onLogout,
+}: AdminPanelProps) {
+  const [activeTab, setActiveTab] = useState<AdminTab>('units');
+  const [statusNotice, setStatusNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+  const [isBusy, setIsBusy] = useState(false);
+  const [imageProcessingCount, setImageProcessingCount] = useState(0);
+  const isImageProcessing = imageProcessingCount > 0;
+  const handleImageProcessing = (busy: boolean) => {
+    setImageProcessingCount((prev) => Math.max(0, prev + (busy ? 1 : -1)));
+  };
+
+  // Inquiries filter
+  const [inquiryFilter, setInquiryFilter] = useState<'Semua' | InquiryStatus>('Semua');
+
+  // Unit Editor State
+  const [editingUnit, setEditingUnit] = useState<Unit | null>(null);
+  const [isNewUnit, setIsNewUnit] = useState(false);
+
+  // Gallery Editor State
+  const [editingGallery, setEditingGallery] = useState<GalleryItem | null>(null);
+  const [isNewGallery, setIsNewGallery] = useState(false);
+
+  // Article Editor State
+  const [editingArticle, setEditingArticle] = useState<Article | null>(null);
+  const [isNewArticle, setIsNewArticle] = useState(false);
+
+  // FAQ Editor State
+  const [editingFaq, setEditingFaq] = useState<FaqItem | null>(null);
+  const [isNewFaq, setIsNewFaq] = useState(false);
+
+  // Map Point Editor State
+  const [editingMapPoint, setEditingMapPoint] = useState<MapPoint | null>(null);
+  const [isNewMapPoint, setIsNewMapPoint] = useState(false);
+
+  // Site Settings Form State
+  const [settingsForm, setSettingsForm] = useState<SiteSettings>(() => ({
+    ...settings,
+    marketingContacts: settings.marketingContacts ?? [],
+  }));
+
+  useEffect(() => {
+    setSettingsForm({
+      ...settings,
+      marketingContacts: settings.marketingContacts ?? [],
+    });
+  }, [settings]);
+
+  const marketingContactsList: MarketingContact[] = settingsForm.marketingContacts ?? [];
+
+  const handleAddMarketingContact = () => {
+    if (marketingContactsList.length >= MAX_MARKETING_CONTACTS) {
+      notify('err', `Maksimal ${MAX_MARKETING_CONTACTS} kontak marketing.`);
+      return;
+    }
+    setSettingsForm((prev) => ({
+      ...prev,
+      marketingContacts: [
+        ...(prev.marketingContacts ?? []),
+        {
+          id: slugifyId('mkt', 'marketing'),
+          name: '',
+          whatsappNumber: '',
+        },
+      ],
+    }));
+  };
+
+  const handleUpdateMarketingContact = (
+    index: number,
+    field: 'name' | 'whatsappNumber',
+    value: string,
+  ) => {
+    setSettingsForm((prev) => {
+      const next = [...(prev.marketingContacts ?? [])];
+      if (!next[index]) return prev;
+      next[index] = { ...next[index], [field]: value };
+      return { ...prev, marketingContacts: next };
+    });
+  };
+
+  const handleMoveMarketingContact = (index: number, direction: -1 | 1) => {
+    setSettingsForm((prev) => {
+      const next = [...(prev.marketingContacts ?? [])];
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= next.length) return prev;
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIndex, 0, moved);
+      return { ...prev, marketingContacts: next };
+    });
+  };
+
+  const handleRemoveMarketingContact = (index: number) => {
+    setSettingsForm((prev) => ({
+      ...prev,
+      marketingContacts: (prev.marketingContacts ?? []).filter((_, i) => i !== index),
+    }));
+  };
+
+  const isAdminRole = effectiveRole === 'admin';
+  const isBootstrapAdmin = Boolean(
+    user && isBootstrapAdminEmail(user.email) && user.status === 'aktif',
+  );
+
+  useEffect(() => {
+    if (!isAdminRole && (activeTab === 'users' || activeTab === 'settings')) {
+      setActiveTab('units');
+    }
+  }, [isAdminRole, activeTab]);
+
+  useEffect(() => {
+    if (isBootstrapAdmin) {
+      setActiveTab((prev) => (prev === 'units' ? 'inquiries' : prev));
+    }
+  }, [isBootstrapAdmin]);
+
+  const notify = (type: 'ok' | 'err', text: string) => {
+    setStatusNotice({ type, text });
+    window.setTimeout(() => setStatusNotice(null), 5000);
+  };
+
+  const handleSeedDatabase = async () => {
+    setIsBusy(true);
+    try {
+      const { seededCount } = await seedInitialDatabase();
+      notify(
+        'ok',
+        seededCount > 0
+          ? `Berhasil menyinkronkan ${seededCount} data awal ke Firestore.`
+          : 'Data awal sudah tersedia di Firestore.',
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal mengisi data awal.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const filteredInquiries = useMemo(() => {
+    return inquiries.filter(
+      (inq) => inquiryFilter === 'Semua' || inq.status === inquiryFilter,
+    );
+  }, [inquiries, inquiryFilter]);
+
+  const inquiryStats = useMemo(() => {
+    return {
+      total: inquiries.length,
+      baru: inquiries.filter((i) => i.status === 'Baru').length,
+      survei: inquiries.filter((i) => i.status === 'Jadwal Survei').length,
+      selesai: inquiries.filter((i) => i.status === 'Selesai').length,
+    };
+  }, [inquiries]);
+
+  // Auth Loading Gate
+  if (!authReady) {
+    return (
+      <div className="min-h-[80vh] flex items-center justify-center p-6">
+        <p className="text-sm font-mono text-[#666159]">Memeriksa sesi pengelola...</p>
+      </div>
+    );
+  }
+
+  // Dedicated 2-Column Auth & Role/Verification Gate
+  if (!user || !effectiveRole) {
+    return (
+      <AdminAuthView
+        settings={settings}
+        user={user}
+        userProfile={userProfile}
+        isAuthorizedStaffOrAdmin={false}
+        onExitAdmin={onExitAdmin}
+        onProfileSynced={onProfileSynced}
+        onLogout={onLogout}
+      />
+    );
+  }
+
+  const navTabs: Array<{
+    id: AdminTab;
+    icon: typeof Inbox;
+    label: string;
+    count?: number;
+  }> = [
+    ...(isBootstrapAdmin
+      ? [{ id: 'inquiries' as const, icon: Inbox, label: 'Prospek Masuk', count: inquiryStats.baru }]
+      : []),
+    { id: 'units', icon: Building2, label: 'Unit & Tur 360°', count: units.length },
+    { id: 'gallery', icon: ImageIcon, label: 'Galeri Kawasan', count: galleryItems.length },
+    { id: 'articles', icon: FileText, label: 'Blog & Berita', count: articles.length },
+    { id: 'faqs', icon: HelpCircle, label: 'FAQ Pembeli', count: faqs.length },
+    ...(isAdminRole
+      ? [
+          {
+            id: 'users' as const,
+            icon: Users,
+            label: 'Pengguna',
+            count: allUsers.length > 0 ? allUsers.length : undefined,
+          },
+          { id: 'settings' as const, icon: Settings, label: 'Peta & Pengaturan' },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-[#FAF8F4] flex flex-col lg:flex-row">
+      {/* Sidebar Navigation (240px–260px) */}
+      <aside className="w-full lg:w-64 bg-[#F2EFE9] border-b lg:border-b-0 lg:border-r border-[#E3DDD3] p-5 flex flex-col justify-between shrink-0">
+        <div>
+          <div className="pb-4 mb-4 border-b border-[#E3DDD3]">
+            <p className="text-[11px] font-mono text-[#9A6B3F]">
+              {effectiveRole === 'admin' ? 'Administrator CMS' : 'Staf Pemasaran & Konten'}
+            </p>
+            <p className="text-sm font-semibold text-[#1C1B18] truncate mt-0.5">
+              {userProfile?.displayName || user.displayName || user.email}
+            </p>
+            <p className="text-[11px] text-[#666159] truncate">{user.email}</p>
+          </div>
+
+          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+            {navTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#1C1B18] text-[#FAF8F4]'
+                      : 'text-[#666159] hover:bg-[#EAE4D8] hover:text-[#1C1B18]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" />
+                    <span>{tab.label}</span>
+                  </span>
+                  {typeof tab.count === 'number' && (
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        active ? 'text-[#D6C2A8]' : 'text-[#666159]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="hidden lg:flex flex-col gap-2 pt-6 border-t border-[#E3DDD3]">
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="w-full inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#1C1B18] bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:bg-white cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Lihat Situs Publik</span>
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#B42318] hover:bg-[#FCECEB] rounded-xl cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar Sesi Admin</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Workspace Viewport */}
+      <main className="flex-1 p-5 md:p-8 max-w-6xl">
+        {/* Contextual Breadcrumb Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 mb-6 border-b border-[#E3DDD3]">
+          <div>
+            <p className="text-xs font-mono text-[#666159]">
+              Admin / {TAB_LABELS[activeTab]}
+            </p>
+            <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
+              {TAB_LABELS[activeTab]}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isFirestoreSeeded && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleSeedDatabase}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-60 cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>Simpan Data Awal ke Firestore</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F2EFE9] border border-[#E3DDD3] text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Ke Publik</span>
+            </button>
+          </div>
+        </div>
+
+        {statusNotice && (
+          <div
+            className={`mb-6 p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+              statusNotice.type === 'ok'
+                ? 'bg-[#E9F3EC] border-[#B9D8C2] text-[#1E4F2C]'
+                : 'bg-[#FCECEB] border-[#F2C6C2] text-[#B42318]'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{statusNotice.text}</span>
+          </div>
+        )}
+
+        {/* TAB 1: INQUIRIES */}
+        {activeTab === 'inquiries' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {[
+                { label: 'Total Pesan Masuk', value: inquiryStats.total },
+                { label: 'Menunggu Tindak Lanjut', value: inquiryStats.baru },
+                { label: 'Jadwal Survei', value: inquiryStats.survei },
+                { label: 'Selesai Ditangani', value: inquiryStats.selesai },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="p-4 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl"
+                >
+                  <span className="block text-xs text-[#666159]">{stat.label}</span>
+                  <span className="font-mono text-2xl font-semibold text-[#1C1B18] mt-1 block">
+                    {stat.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(['Semua', 'Baru', 'Dihubungi', 'Jadwal Survei', 'Selesai'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setInquiryFilter(st)}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    inquiryFilter === st
+                      ? 'bg-[#1C1B18] text-white border-[#1C1B18]'
+                      : 'bg-white text-[#666159] border-[#E3DDD3]'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+
+            {filteredInquiries.length === 0 ? (
+              <div className="p-10 bg-[#F2EFE9] border border-[#E3DDD3] rounded-2xl text-center">
+                <p className="text-sm font-medium text-[#1C1B18]">
+                  Belum ada pesan kontak pada status {inquiryFilter}.
+                </p>
+                <p className="text-xs text-[#666159] mt-1">
+                  Setiap pengisian formulir kontak cepat oleh pengunjung akan muncul otomatis di
+                  sini.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white border border-[#E3DDD3] rounded-2xl overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                      <th className="py-3 px-4">Calon Pembeli</th>
+                      <th className="py-3 px-4">Kontak</th>
+                      <th className="py-3 px-4">Minat Unit</th>
+                      <th className="py-3 px-4">Tanggal</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                    {filteredInquiries.map((inq) => (
+                      <tr key={inq.id} className="hover:bg-[#FAF8F4]">
+                        <td className="py-3.5 px-4">
+                          <p className="font-semibold text-[#1C1B18]">{inq.fullName}</p>
+                          <p className="text-[#666159] mt-0.5 max-w-xs line-clamp-2">
+                            {inq.message}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono">
+                          <p className="text-[#1C1B18]">{inq.phone}</p>
+                          <p className="text-[#666159]">{inq.email}</p>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="font-medium text-[#1C1B18]">{inq.interestedUnit}</p>
+                          {inq.preferredDate && (
+                            <p className="font-mono text-[11px] text-[#9A6B3F] mt-0.5">
+                              Survei: {inq.preferredDate}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-[#666159] whitespace-nowrap">
+                          {formatFirestoreDate(inq.createdAt)}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <select
+                            aria-label={`Ubah status ${inq.fullName}`}
+                            value={inq.status}
+                            onChange={async (e) => {
+                              try {
+                                await updateInquiryStatus(
+                                  inq.id,
+                                  e.target.value as InquiryStatus,
+                                );
+                                notify('ok', `Status prospek ${inq.fullName} diperbarui.`);
+                              } catch (err) {
+                                notify(
+                                  'err',
+                                  err instanceof Error ? err.message : 'Gagal memperbarui status.',
+                                );
+                              }
+                            }}
+                            className="px-2.5 py-1.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-lg text-xs font-medium"
+                          >
+                            {(['Baru', 'Dihubungi', 'Jadwal Survei', 'Selesai'] as const).map(
+                              (opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ),
+                            )}
+                          </select>
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await deleteInquiry(inq.id);
+                                notify('ok', 'Data pesan dihapus.');
+                              } catch (err) {
+                                notify(
+                                  'err',
+                                  err instanceof Error ? err.message : 'Gagal menghapus pesan.',
+                                );
+                              }
+                            }}
+                            aria-label="Hapus pesan"
+                            className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: UNITS & 360 TOUR */}
+        {activeTab === 'units' && (
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-[#666159]">
+                Kelola tipe unit, harga, ketersediaan, serta daftar ruangan panorama 360° per unit.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNewUnit(true);
+                  setEditingUnit({
+                    id: slugifyId('unit', 'hunian-baru'),
+                    name: '',
+                    cluster: 'Klaster Arsa',
+                    typeLabel: 'Tipe 120/144',
+                    priceIdr: 2200000000,
+                    landAreaSqm: 120,
+                    buildingAreaSqm: 144,
+                    bedrooms: 3,
+                    bathrooms: 3,
+                    carports: 2,
+                    status: 'Tersedia',
+                    heroImage: IMG_UNIT_ARSA,
+                    galleryImages: [IMG_UNIT_ARSA, IMG_PANO_LIVING],
+                    description:
+                      'Hunian tropis kontemporer dengan pencahayaan alami maksimal dan tata ruang terbuka.',
+                    highlights: ['Sertifikat Hak Milik (SHM)', 'Plafon tinggi 3,6 meter'],
+                    virtualTourRooms: [
+                      {
+                        roomId: `room-${Date.now()}-1`,
+                        roomName: 'Ruang Tamu Utama',
+                        panoramaUrl: IMG_PANO_LIVING,
+                        description: 'Ruang keluarga terbuka menghadap taman samping.',
+                        initialYawDeg: 0,
+                        hotspots: [],
+                      },
+                    ],
+                    featured: true,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Unit Baru</span>
+              </button>
+            </div>
+
+            {/* Unit Editor Form */}
+            {editingUnit && (
+              <div className="bg-white border border-[#9A6B3F] rounded-2xl p-6 space-y-6">
+                <div className="flex items-center justify-between pb-4 border-b border-[#E3DDD3]">
+                  <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
+                    {isNewUnit ? 'Tambah Unit Perumahan' : `Edit Unit: ${editingUnit.name}`}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUnit(null)}
+                    className="text-xs font-medium text-[#666159] hover:text-[#1C1B18] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Nama Unit *</label>
+                    <input
+                      type="text"
+                      value={editingUnit.name}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, name: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Klaster *</label>
+                    <input
+                      type="text"
+                      value={editingUnit.cluster}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, cluster: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Label Tipe *</label>
+                    <input
+                      type="text"
+                      value={editingUnit.typeLabel}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, typeLabel: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Harga (IDR) *</label>
+                    <input
+                      type="number"
+                      value={editingUnit.priceIdr}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, priceIdr: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Luas Tanah (m²)</label>
+                    <input
+                      type="number"
+                      value={editingUnit.landAreaSqm}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, landAreaSqm: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Luas Bangunan (m²)</label>
+                    <input
+                      type="number"
+                      value={editingUnit.buildingAreaSqm}
+                      onChange={(e) =>
+                        setEditingUnit({
+                          ...editingUnit,
+                          buildingAreaSqm: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kamar Tidur</label>
+                    <input
+                      type="number"
+                      value={editingUnit.bedrooms}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, bedrooms: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kamar Mandi</label>
+                    <input
+                      type="number"
+                      value={editingUnit.bathrooms}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, bathrooms: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Status Ketersediaan</label>
+                    <select
+                      value={editingUnit.status}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, status: e.target.value as UnitStatus })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="Tersedia">Tersedia</option>
+                      <option value="Terbatas">Terbatas</option>
+                      <option value="Terjual">Terjual</option>
+                    </select>
+                  </div>
+                </div>
+
+                <AdminImageField
+                  label="Foto Utama Unit"
+                  value={editingUnit.heroImage}
+                  onChange={(nextUrl) => setEditingUnit({ ...editingUnit, heroImage: nextUrl })}
+                  fallbackUrl={IMG_UNIT_ARSA}
+                  helperText="Otomatis dioptimalkan ke WebP/JPEG ringan sebelum disimpan ke Firestore."
+                  onProcessingChange={handleImageProcessing}
+                  onFeedback={notify}
+                />
+
+                {/* Unit Gallery Photos Manager */}
+                <div className="pt-4 border-t border-[#E3DDD3] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon className="w-4 h-4 text-[#9A6B3F]" />
+                      <h3 className="text-sm font-semibold text-[#1C1B18]">
+                        Galeri Foto Detail Unit ({editingUnit.galleryImages.length})
+                      </h3>
+                    </div>
+                    {editingUnit.galleryImages.length < 16 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingUnit({
+                            ...editingUnit,
+                            galleryImages: [...editingUnit.galleryImages, IMG_UNIT_ARSA],
+                          })
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold bg-[#F2EFE9] border border-[#E3DDD3] rounded-lg hover:bg-[#EAE4D8] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        + Tambah Foto Unit
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {editingUnit.galleryImages.map((imgUrl, gIdx) => (
+                      <div
+                        key={`unit-gal-${gIdx}`}
+                        className="p-3 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono text-[#666159]">
+                            Foto Galeri #{gIdx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = editingUnit.galleryImages.filter(
+                                (_, idx) => idx !== gIdx,
+                              );
+                              setEditingUnit({ ...editingUnit, galleryImages: next });
+                            }}
+                            aria-label={`Hapus foto galeri ${gIdx + 1}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#B42318] hover:bg-[#FCECEB] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+                        <AdminImageField
+                          label={`Slot Galeri #${gIdx + 1}`}
+                          value={imgUrl}
+                          compact
+                          fallbackUrl={IMG_UNIT_ARSA}
+                          onChange={(nextUrl) => {
+                            const next = [...editingUnit.galleryImages];
+                            next[gIdx] = nextUrl;
+                            setEditingUnit({ ...editingUnit, galleryImages: next });
+                          }}
+                          onProcessingChange={handleImageProcessing}
+                          onFeedback={notify}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Deskripsi Arsitektur *</label>
+                  <textarea
+                    rows={3}
+                    value={editingUnit.description}
+                    onChange={(e) =>
+                      setEditingUnit({ ...editingUnit, description: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+
+                {/* 360 Virtual Tour Rooms Builder */}
+                <div className="pt-4 border-t border-[#E3DDD3] space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-[#9A6B3F]" />
+                      <h3 className="text-sm font-semibold text-[#1C1B18]">
+                        Daftar Ruangan Tur Virtual 360° ({editingUnit.virtualTourRooms.length})
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newRoom: VirtualTourRoom = {
+                          roomId: `room-${Date.now()}`,
+                          roomName: `Ruangan ${editingUnit.virtualTourRooms.length + 1}`,
+                          panoramaUrl: IMG_PANO_KITCHEN,
+                          description: 'Deskripsi sudut pandang ruangan 360 derajat.',
+                          initialYawDeg: 0,
+                          hotspots: [],
+                        };
+                        setEditingUnit({
+                          ...editingUnit,
+                          virtualTourRooms: [...editingUnit.virtualTourRooms, newRoom],
+                        });
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#F2EFE9] border border-[#E3DDD3] rounded-lg hover:bg-[#EAE4D8] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      + Tambah Ruangan 360°
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {editingUnit.virtualTourRooms.map((room, rIdx) => (
+                      <div
+                        key={room.roomId}
+                        className="p-4 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl space-y-3"
+                      >
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                          <div className="md:col-span-5">
+                            <label className="block text-[11px] text-[#666159] mb-1">
+                              Nama Ruangan
+                            </label>
+                            <input
+                              type="text"
+                              value={room.roomName}
+                              onChange={(e) => {
+                                const next = [...editingUnit.virtualTourRooms];
+                                next[rIdx] = { ...room, roomName: e.target.value };
+                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                            />
+                          </div>
+                          <div className="md:col-span-4">
+                            <label className="block text-[11px] text-[#666159] mb-1">
+                              Deskripsi Sudut Pandang
+                            </label>
+                            <input
+                              type="text"
+                              value={room.description}
+                              onChange={(e) => {
+                                const next = [...editingUnit.virtualTourRooms];
+                                next[rIdx] = { ...room, description: e.target.value };
+                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                            />
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[11px] text-[#666159] mb-1">
+                              Arah Awal (°)
+                            </label>
+                            <input
+                              type="number"
+                              value={room.initialYawDeg}
+                              onChange={(e) => {
+                                const next = [...editingUnit.virtualTourRooms];
+                                next[rIdx] = { ...room, initialYawDeg: Number(e.target.value) };
+                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                            />
+                          </div>
+                          <div className="md:col-span-1 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = editingUnit.virtualTourRooms.filter(
+                                  (_, idx) => idx !== rIdx,
+                                );
+                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                              }}
+                              aria-label="Hapus ruangan"
+                              className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <AdminImageField
+                          label={`Tekstur Panorama 360° — ${room.roomName || `Ruangan ${rIdx + 1}`}`}
+                          value={room.panoramaUrl}
+                          profile="panorama"
+                          compact
+                          fallbackUrl={IMG_PANO_LIVING}
+                          helperText="Disarankan gambar panorama rasio 2:1 (otomatis dikompresi maks. 1600px)."
+                          onChange={(nextUrl) => {
+                            const next = [...editingUnit.virtualTourRooms];
+                            next[rIdx] = { ...room, panoramaUrl: nextUrl };
+                            setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                          }}
+                          onProcessingChange={handleImageProcessing}
+                          onFeedback={notify}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {(() => {
+                  const unitBytes = estimateUnitPayloadBytes(editingUnit);
+                  const isNearLimit = unitBytes > MAX_FIRESTORE_DOC_BYTES * 0.85;
+                  return (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#E3DDD3]">
+                      <p
+                        className={`text-[11px] font-mono tabular-nums ${
+                          unitBytes > MAX_FIRESTORE_DOC_BYTES
+                            ? 'text-[#B42318] font-semibold'
+                            : isNearLimit
+                              ? 'text-[#B4690E]'
+                              : 'text-[#666159]'
+                        }`}
+                      >
+                        Estimasi ukuran dokumen Firestore: {formatBytesLabel(unitBytes)} /{' '}
+                        {formatBytesLabel(MAX_FIRESTORE_DOC_BYTES)}
+                      </p>
+                      <div className="flex justify-end gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setEditingUnit(null)}
+                          className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || isImageProcessing}
+                          onClick={async () => {
+                            if (!editingUnit.name.trim()) {
+                              notify('err', 'Nama unit wajib diisi.');
+                              return;
+                            }
+                            setIsBusy(true);
+                            try {
+                              await saveUnit(editingUnit, isNewUnit);
+                              notify(
+                                'ok',
+                                `Unit ${editingUnit.name} berhasil disimpan ke Firestore.`,
+                              );
+                              setEditingUnit(null);
+                            } catch (err) {
+                              notify(
+                                'err',
+                                err instanceof Error ? err.message : 'Gagal menyimpan unit.',
+                              );
+                            } finally {
+                              setIsBusy(false);
+                            }
+                          }}
+                          className="px-5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Unit'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* Units Table */}
+            <div className="bg-white border border-[#E3DDD3] rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                    <th className="py-3 px-4">Unit</th>
+                    <th className="py-3 px-4">Klaster & Tipe</th>
+                    <th className="py-3 px-4">Harga</th>
+                    <th className="py-3 px-4">Ruang 360°</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                  {units.map((u) => (
+                    <tr key={u.id} className="hover:bg-[#FAF8F4]">
+                      <td className="py-3 px-4 flex items-center gap-3">
+                        <div className="w-12 h-9 rounded-lg overflow-hidden bg-[#F2EFE9] shrink-0">
+                          <ResilientImage src={u.heroImage} alt={u.name} />
+                        </div>
+                        <span className="font-semibold text-[#1C1B18]">{u.name}</span>
+                      </td>
+                      <td className="py-3 px-4 text-[#666159]">
+                        {u.cluster} · <span className="font-mono">{u.typeLabel}</span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[#1C1B18]">
+                        {formatIdr(u.priceIdr)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[#666159]">
+                        {u.virtualTourRooms.length} Ruang
+                      </td>
+                      <td className="py-3 px-4 font-medium">{u.status}</td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsNewUnit(false);
+                            setEditingUnit(u);
+                          }}
+                          className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await deleteUnit(u.id);
+                              notify('ok', `Unit ${u.name} dihapus.`);
+                            } catch (err) {
+                              notify(
+                                'err',
+                                err instanceof Error ? err.message : 'Gagal menghapus unit.',
+                              );
+                            }
+                          }}
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: GALLERY */}
+        {activeTab === 'gallery' && (
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-[#666159]">
+                Atur foto arsitektur, interior, fasilitas clubhouse, dan dokumentasi progres.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNewGallery(true);
+                  setEditingGallery({
+                    id: slugifyId('gal', 'foto'),
+                    title: '',
+                    category: 'Eksterior',
+                    imageUrl: IMG_CLUBHOUSE,
+                    caption: '',
+                    order: galleryItems.length + 1,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Foto Galeri</span>
+              </button>
+            </div>
+
+            {editingGallery && (
+              <div className="bg-white border border-[#9A6B3F] rounded-2xl p-6 space-y-4">
+                <h2 className="font-display text-2xl font-semibold">
+                  {isNewGallery ? 'Tambah Item Galeri' : `Edit Foto: ${editingGallery.title}`}
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Judul Foto *</label>
+                    <input
+                      type="text"
+                      value={editingGallery.title}
+                      onChange={(e) =>
+                        setEditingGallery({ ...editingGallery, title: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kategori</label>
+                    <select
+                      value={editingGallery.category}
+                      onChange={(e) =>
+                        setEditingGallery({
+                          ...editingGallery,
+                          category: e.target.value as GalleryCategory,
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="Eksterior">Eksterior</option>
+                      <option value="Interior">Interior</option>
+                      <option value="Fasilitas">Fasilitas</option>
+                      <option value="Progres">Progres</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Urutan Tampil</label>
+                    <input
+                      type="number"
+                      value={editingGallery.order}
+                      onChange={(e) =>
+                        setEditingGallery({ ...editingGallery, order: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                </div>
+                <AdminImageField
+                  label="Foto Galeri Kawasan *"
+                  value={editingGallery.imageUrl}
+                  fallbackUrl={IMG_CLUBHOUSE}
+                  helperText="Unggah foto arsitektur, interior, fasilitas, atau progres dari perangkat maupun URL."
+                  onChange={(nextUrl) =>
+                    setEditingGallery({ ...editingGallery, imageUrl: nextUrl })
+                  }
+                  onProcessingChange={handleImageProcessing}
+                  onFeedback={notify}
+                />
+                <div>
+                  <label className="block text-xs font-medium mb-1">Keterangan Foto *</label>
+                  <input
+                    type="text"
+                    value={editingGallery.caption}
+                    onChange={(e) =>
+                      setEditingGallery({ ...editingGallery, caption: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingGallery(null)}
+                    className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy || isImageProcessing}
+                    onClick={async () => {
+                      if (!editingGallery.title.trim() || !editingGallery.caption.trim()) {
+                        notify('err', 'Judul dan keterangan wajib diisi.');
+                        return;
+                      }
+                      setIsBusy(true);
+                      try {
+                        await saveGalleryItem(editingGallery, isNewGallery);
+                        notify('ok', 'Item galeri berhasil disimpan.');
+                        setEditingGallery(null);
+                      } catch (err) {
+                        notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
+                      } finally {
+                        setIsBusy(false);
+                      }
+                    }}
+                    className="px-5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Galeri'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {galleryItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-white border border-[#E3DDD3] rounded-2xl overflow-hidden flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="aspect-[4/3] bg-[#EFECE6]">
+                      <ResilientImage src={item.imageUrl} alt={item.title} />
+                    </div>
+                    <div className="p-4">
+                      <p className="text-[11px] font-mono text-[#9A6B3F]">
+                        {item.category} · Urutan #{item.order}
+                      </p>
+                      <h3 className="font-semibold text-sm text-[#1C1B18] mt-1">{item.title}</h3>
+                      <p className="text-xs text-[#666159] mt-1 line-clamp-2">{item.caption}</p>
+                    </div>
+                  </div>
+                  <div className="px-4 pb-4 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNewGallery(false);
+                        setEditingGallery(item);
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium bg-[#F2EFE9] rounded-lg cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteGalleryItem(item.id);
+                        notify('ok', 'Foto galeri dihapus.');
+                      }}
+                      className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: BLOG & ARTIKEL */}
+        {activeTab === 'articles' && (
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-[#666159]">
+                Publikasikan pembaruan konstruksi kawasan dan artikel edukasi properti.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNewArticle(true);
+                  setEditingArticle({
+                    id: slugifyId('art', 'berita'),
+                    title: '',
+                    category: 'Pembaruan Proyek',
+                    excerpt: '',
+                    content: '',
+                    coverImage: IMG_CLUBHOUSE,
+                    authorName: 'Tim Editorial Kemala Nawasena',
+                    readTimeMinutes: 4,
+                    published: true,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tulis Artikel Baru</span>
+              </button>
+            </div>
+
+            {editingArticle && (
+              <div className="bg-white border border-[#9A6B3F] rounded-2xl p-6 space-y-4">
+                <h2 className="font-display text-2xl font-semibold">
+                  {isNewArticle ? 'Artikel Baru' : `Edit Artikel: ${editingArticle.title}`}
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-medium mb-1">Judul Artikel *</label>
+                    <input
+                      type="text"
+                      value={editingArticle.title}
+                      onChange={(e) =>
+                        setEditingArticle({ ...editingArticle, title: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kategori</label>
+                    <select
+                      value={editingArticle.category}
+                      onChange={(e) =>
+                        setEditingArticle({
+                          ...editingArticle,
+                          category: e.target.value as ArticleCategory,
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="Pembaruan Proyek">Pembaruan Proyek</option>
+                      <option value="Edukasi Properti">Edukasi Properti</option>
+                      <option value="Tips KPR & Legalitas">Tips KPR & Legalitas</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Penulis</label>
+                    <input
+                      type="text"
+                      value={editingArticle.authorName}
+                      onChange={(e) =>
+                        setEditingArticle({ ...editingArticle, authorName: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Estimasi Baca (Menit)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={editingArticle.readTimeMinutes}
+                      onChange={(e) =>
+                        setEditingArticle({
+                          ...editingArticle,
+                          readTimeMinutes: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Status Terbit</label>
+                    <select
+                      value={editingArticle.published ? 'published' : 'draft'}
+                      onChange={(e) =>
+                        setEditingArticle({
+                          ...editingArticle,
+                          published: e.target.value === 'published',
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="published">Terbit (Tampil di Publik)</option>
+                      <option value="draft">Draf (Disimpan Internal)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <AdminImageField
+                  label="Gambar Sampul Artikel"
+                  value={editingArticle.coverImage}
+                  fallbackUrl={IMG_CLUBHOUSE}
+                  helperText="Pilih foto dari perangkat, pustaka aset bawaan, atau tempel URL gambar eksternal."
+                  onChange={(nextUrl) =>
+                    setEditingArticle({ ...editingArticle, coverImage: nextUrl })
+                  }
+                  onProcessingChange={handleImageProcessing}
+                  onFeedback={notify}
+                />
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Ringkasan Singkat *</label>
+                  <textarea
+                    rows={2}
+                    value={editingArticle.excerpt}
+                    onChange={(e) =>
+                      setEditingArticle({ ...editingArticle, excerpt: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Isi Artikel Lengkap *</label>
+                  <textarea
+                    rows={6}
+                    value={editingArticle.content}
+                    onChange={(e) =>
+                      setEditingArticle({ ...editingArticle, content: e.target.value })
+                    }
+                    placeholder="Pisahkan antar-paragraf dengan baris kosong..."
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingArticle(null)}
+                    className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy || isImageProcessing}
+                    onClick={async () => {
+                      if (
+                        editingArticle.title.trim().length < 4 ||
+                        editingArticle.excerpt.trim().length < 10 ||
+                        editingArticle.content.trim().length < 20
+                      ) {
+                        notify(
+                          'err',
+                          'Judul (min 4), ringkasan (min 10), dan isi artikel (min 20) harus diisi.',
+                        );
+                        return;
+                      }
+                      setIsBusy(true);
+                      try {
+                        await saveArticle(editingArticle, isNewArticle);
+                        notify('ok', 'Artikel berhasil disimpan.');
+                        setEditingArticle(null);
+                      } catch (err) {
+                        notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
+                      } finally {
+                        setIsBusy(false);
+                      }
+                    }}
+                    className="px-5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Artikel'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="bg-white border border-[#E3DDD3] rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                    <th className="py-3 px-4">Judul Artikel</th>
+                    <th className="py-3 px-4">Kategori</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Tanggal</th>
+                    <th className="py-3 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                  {articles.map((art) => (
+                    <tr key={art.id} className="hover:bg-[#FAF8F4]">
+                      <td className="py-3 px-4 font-semibold text-[#1C1B18] max-w-md">
+                        {art.title}
+                      </td>
+                      <td className="py-3 px-4 text-[#666159]">{art.category}</td>
+                      <td className="py-3 px-4 font-medium">
+                        <span className={art.published ? 'text-[#2E6F40]' : 'text-[#B4690E]'}>
+                          {art.published ? 'Terbit' : 'Draf'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[#666159]">
+                        {formatFirestoreDate(art.publishedAt)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsNewArticle(false);
+                            setEditingArticle(art);
+                          }}
+                          className="px-3 py-1.5 bg-[#F2EFE9] rounded-lg font-medium cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteArticle(art.id);
+                            notify('ok', 'Artikel dihapus.');
+                          }}
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: FAQ PEMBELI */}
+        {activeTab === 'faqs' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <p className="text-sm text-[#666159]">
+                Kelola pertanyaan umum calon pembeli seputar simulasi KPR, booking fee, dan
+                kunjungan lokasi.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNewFaq(true);
+                  setEditingFaq({
+                    id: slugifyId('faq', 'pertanyaan'),
+                    question: '',
+                    answer: '',
+                    category: 'Simulasi KPR',
+                    ctaType: 'none',
+                    ctaLabel: '',
+                    order: faqs.length + 1,
+                    published: true,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Pertanyaan FAQ</span>
+              </button>
+            </div>
+
+            {editingFaq && (
+              <div className="bg-white border border-[#9A6B3F] rounded-2xl p-6 space-y-4">
+                <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
+                  {isNewFaq ? 'Tambah FAQ Baru' : 'Edit Pertanyaan FAQ'}
+                </h2>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kategori Topik</label>
+                    <select
+                      value={editingFaq.category}
+                      onChange={(e) =>
+                        setEditingFaq({
+                          ...editingFaq,
+                          category: e.target.value as FaqCategory,
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="Simulasi KPR">Simulasi KPR</option>
+                      <option value="Booking Fee">Booking Fee</option>
+                      <option value="Kunjungan Lokasi">Kunjungan Lokasi</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Urutan Tampil</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editingFaq.order}
+                      onChange={(e) =>
+                        setEditingFaq({ ...editingFaq, order: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Status Terbit</label>
+                    <select
+                      value={editingFaq.published ? 'published' : 'draft'}
+                      onChange={(e) =>
+                        setEditingFaq({
+                          ...editingFaq,
+                          published: e.target.value === 'published',
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="published">Terbit (Tampil di Publik)</option>
+                      <option value="draft">Draf (Disimpan Internal)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Pertanyaan *</label>
+                  <input
+                    type="text"
+                    value={editingFaq.question}
+                    onChange={(e) => setEditingFaq({ ...editingFaq, question: e.target.value })}
+                    placeholder="Contoh: Berapa minimal DP untuk skema KPR bank rekanan?"
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Jawaban Lengkap *</label>
+                  <textarea
+                    rows={4}
+                    value={editingFaq.answer}
+                    onChange={(e) => setEditingFaq({ ...editingFaq, answer: e.target.value })}
+                    placeholder="Tuliskan penjelasan yang jelas, ringkas, dan transparan bagi calon pembeli..."
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Tautan Aksi Cepat</label>
+                    <select
+                      value={editingFaq.ctaType}
+                      onChange={(e) =>
+                        setEditingFaq({
+                          ...editingFaq,
+                          ctaType: e.target.value as FaqCtaType,
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="none">Tanpa Tombol Aksi</option>
+                      <option value="kpr">Arahkan ke Katalog & Simulasi KPR</option>
+                      <option value="tour360">Arahkan ke Tur Virtual 360°</option>
+                      <option value="kontak">Arahkan ke Formulir Jadwal Kunjungan</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      Label Tombol Aksi (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={editingFaq.ctaType === 'none'}
+                      value={editingFaq.ctaLabel || ''}
+                      onChange={(e) => setEditingFaq({ ...editingFaq, ctaLabel: e.target.value })}
+                      placeholder="Contoh: Buka Simulasi KPR"
+                      className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg disabled:bg-[#F2EFE9]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFaq(null)}
+                    className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={async () => {
+                      if (
+                        editingFaq.question.trim().length < 6 ||
+                        editingFaq.answer.trim().length < 15
+                      ) {
+                        notify(
+                          'err',
+                          'Pertanyaan (min 6 karakter) dan jawaban (min 15 karakter) wajib diisi.',
+                        );
+                        return;
+                      }
+                      setIsBusy(true);
+                      try {
+                        await saveFaq(editingFaq, isNewFaq);
+                        notify('ok', 'Item FAQ berhasil disimpan ke Firestore.');
+                        setEditingFaq(null);
+                      } catch (err) {
+                        notify('err', err instanceof Error ? err.message : 'Gagal menyimpan FAQ.');
+                      } finally {
+                        setIsBusy(false);
+                      }
+                    }}
+                    className="px-5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg cursor-pointer"
+                  >
+                    Simpan FAQ
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="bg-white border border-[#E3DDD3] rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E3DDD3] bg-[#F2EFE9]/60 text-[11px] font-mono text-[#666159]">
+                    <th className="py-3 px-4">No.</th>
+                    <th className="py-3 px-4">Pertanyaan</th>
+                    <th className="py-3 px-4">Kategori</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E3DDD3] text-xs">
+                  {faqs.map((faqItem) => (
+                    <tr key={faqItem.id} className="hover:bg-[#FAF8F4]">
+                      <td className="py-3 px-4 font-mono tabular-nums text-[#666159]">
+                        #{faqItem.order}
+                      </td>
+                      <td className="py-3 px-4 max-w-md">
+                        <p className="font-semibold text-[#1C1B18]">{faqItem.question}</p>
+                        <p className="text-[#666159] mt-0.5 line-clamp-1">{faqItem.answer}</p>
+                      </td>
+                      <td className="py-3 px-4 text-[#666159] whitespace-nowrap">
+                        {faqItem.category}
+                      </td>
+                      <td className="py-3 px-4 font-medium whitespace-nowrap">
+                        <span className={faqItem.published ? 'text-[#2E6F40]' : 'text-[#B4690E]'}>
+                          {faqItem.published ? 'Terbit' : 'Draf'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsNewFaq(false);
+                            setEditingFaq(faqItem);
+                          }}
+                          className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Hapus ${faqItem.question}`}
+                          onClick={async () => {
+                            try {
+                              await deleteFaq(faqItem.id);
+                              notify('ok', 'Pertanyaan FAQ dihapus.');
+                            } catch (err) {
+                              notify(
+                                'err',
+                                err instanceof Error ? err.message : 'Gagal menghapus FAQ.',
+                              );
+                            }
+                          }}
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6: USER MANAGEMENT (Admin Only) */}
+        {activeTab === 'users' && isAdminRole && (
+          <div className="space-y-4">
+            {!isBootstrapAdmin && (
+              <div className="p-4 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl text-xs text-[#666159]">
+                Daftar seluruh akun tersinkronisasi penuh untuk akun Administrator utama (
+                <span className="font-mono text-[#1C1B18]">
+                  {BOOTSTRAP_ADMIN_EMAILS.join(' / ')}
+                </span>
+                ). Anda tetap dapat mendaftarkan atau memperbarui profil pengguna secara langsung
+                menggunakan UID Firebase melalui tombol{' '}
+                <span className="font-semibold text-[#1C1B18]">Daftarkan Profil UID</span>.
+              </div>
+            )}
+            <UserManagementTab users={allUsers} currentUserUid={user.uid} onNotify={notify} />
+          </div>
+        )}
+
+        {/* TAB 6: MAP POINTS & SITE SETTINGS (Admin Only) */}
+        {activeTab === 'settings' && isAdminRole && (
+          <div className="space-y-10">
+            {/* Developer Profile & Quick Contact Settings */}
+            <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E3DDD3]">
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
+                    Profil Pengembang & Pengaturan Kontak Cepat
+                  </h2>
+                  <p className="text-xs text-[#666159]">
+                    Perubahan pada form ini langsung memperbarui halaman depan dan nomor WhatsApp.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setIsBusy(true);
+                      try {
+                        const { updatedCount } = await applySalatigaBrandSyncToFirestore();
+                        setSettingsForm(DEFAULT_SITE_SETTINGS);
+                        notify(
+                          'ok',
+                          `Berhasil menyinkronkan ${updatedCount} data profil Kemala Nawasena Residence, peta Salatiga, artikel, dan FAQ ke Firestore.`,
+                        );
+                      } catch (err) {
+                        notify(
+                          'err',
+                          err instanceof Error ? err.message : 'Gagal menyinkronkan data Salatiga.',
+                        );
+                      } finally {
+                        setIsBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg hover:bg-[#7D5530] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Sinkronkan Data Salatiga ke Firestore</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsForm(DEFAULT_SITE_SETTINGS)}
+                    className="px-3 py-2 text-xs font-medium text-[#666159] hover:text-[#1C1B18] bg-[#F2EFE9] rounded-lg cursor-pointer"
+                  >
+                    Reset Default
+                  </button>
+                </div>
+              </div>
+
+              <AdminImageField
+                label="Logo Header Website (Opsional)"
+                value={settingsForm.logoUrl || ''}
+                profile="logo"
+                allowClear
+                helperText="Logo tampil di sebelah nama merek pada header website. Disarankan PNG atau WebP dengan latar belakang transparan."
+                onChange={(nextUrl) =>
+                  setSettingsForm({ ...settingsForm, logoUrl: nextUrl })
+                }
+                onProcessingChange={handleImageProcessing}
+                onFeedback={notify}
+              />
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Nama Merek Pengembang</label>
+                  <input
+                    type="text"
+                    value={settingsForm.developerName}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, developerName: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Tagline Singkat</label>
+                  <input
+                    type="text"
+                    value={settingsForm.tagline}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, tagline: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium mb-1">Judul Utama Hero</label>
+                  <input
+                    type="text"
+                    value={settingsForm.heroHeadline}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, heroHeadline: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium mb-1">Subjudul Hero</label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm.heroSubheadline}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, heroSubheadline: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Nomor WhatsApp (Format 628xxx)
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.whatsappNumber}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, whatsappNumber: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Email Resmi</label>
+                  <input
+                    type="email"
+                    value={settingsForm.contactEmail}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, contactEmail: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Alamat Galeri Pemasaran</label>
+                  <input
+                    type="text"
+                    value={settingsForm.officeAddress}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, officeAddress: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Jam Operasional</label>
+                  <input
+                    type="text"
+                    value={settingsForm.operatingHours}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, operatingHours: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Tautan Google Maps Rute</label>
+                  <input
+                    type="url"
+                    value={settingsForm.mapsExternalUrl}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, mapsExternalUrl: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Metrik Unit</label>
+                    <input
+                      type="text"
+                      value={settingsForm.unitsDeliveredLabel}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, unitsDeliveredLabel: e.target.value })
+                      }
+                      className="w-full px-2.5 py-2 text-xs font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Luas Kawasan</label>
+                    <input
+                      type="text"
+                      value={settingsForm.masterplanAreaLabel}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, masterplanAreaLabel: e.target.value })
+                      }
+                      className="w-full px-2.5 py-2 text-xs font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Area Hijau</label>
+                    <input
+                      type="text"
+                      value={settingsForm.greenSpaceLabel}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, greenSpaceLabel: e.target.value })
+                      }
+                      className="w-full px-2.5 py-2 text-xs font-mono border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Multi-Marketing Contacts Editor */}
+              <div className="pt-5 border-t border-[#E3DDD3] space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <MessageCircle className="w-4 h-4 text-[#9A6B3F]" />
+                      <h3 className="text-sm font-semibold text-[#1C1B18]">
+                        Kontak Multi-Marketing Hunian ({marketingContactsList.length}/
+                        {MAX_MARKETING_CONTACTS})
+                      </h3>
+                    </div>
+                    <p className="text-xs text-[#666159] mt-0.5">
+                      Semua kontak marketing di bawah ini otomatis ditampilkan di setiap kartu
+                      Hunian dan modal Detail Unit.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={marketingContactsList.length >= MAX_MARKETING_CONTACTS}
+                    onClick={handleAddMarketingContact}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1C1B18] text-white text-xs font-semibold rounded-lg hover:bg-[#33302B] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tambah Marketing</span>
+                  </button>
+                </div>
+
+                {marketingContactsList.length === 0 ? (
+                  <div className="p-5 bg-[#FAF8F4] border border-dashed border-[#D6CFC4] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="text-xs text-[#666159]">
+                      Belum ada kontak marketing ditambahkan. Tambahkan kontak agar calon pembeli
+                      dapat menghubungi tim marketing langsung dari setiap Hunian.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleAddMarketingContact}
+                      className="px-3.5 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Tambah Kontak Pertama
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {marketingContactsList.map((contact, idx) => {
+                      const normalizedPreview = normalizeWhatsAppNumber(contact.whatsappNumber);
+                      const isWaValid = /^[0-9]{8,20}$/.test(normalizedPreview);
+                      return (
+                        <div
+                          key={contact.id}
+                          className="p-3.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                        >
+                          <div className="md:col-span-5">
+                            <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                              <span className="font-mono text-[#9A6B3F] mr-1.5">
+                                {String(idx + 1).padStart(2, '0')}.
+                              </span>
+                              Nama Marketing *
+                            </label>
+                            <input
+                              type="text"
+                              value={contact.name}
+                              onChange={(e) =>
+                                handleUpdateMarketingContact(idx, 'name', e.target.value)
+                              }
+                              placeholder="Contoh: Raka Pratama"
+                              className="w-full px-3 py-2 text-sm bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                            />
+                          </div>
+
+                          <div className="md:col-span-5">
+                            <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                              Nomor WhatsApp (cth: 0812xxx atau 62812xxx) *
+                            </label>
+                            <input
+                              type="tel"
+                              value={contact.whatsappNumber}
+                              onChange={(e) =>
+                                handleUpdateMarketingContact(
+                                  idx,
+                                  'whatsappNumber',
+                                  e.target.value,
+                                )
+                              }
+                              placeholder="6281188990024"
+                              className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                            />
+                            {contact.whatsappNumber.trim() !== '' && (
+                              <span
+                                className={`block text-[11px] font-mono mt-1 ${
+                                  isWaValid ? 'text-[#2E6F40]' : 'text-[#B42318]'
+                                }`}
+                              >
+                                {isWaValid
+                                  ? `Siap dipakai: ${formatWhatsAppDisplay(normalizedPreview)}`
+                                  : 'Minimal 8 digit angka yang valid'}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="md:col-span-2 flex items-center justify-end gap-1.5 pb-0.5">
+                            <button
+                              type="button"
+                              aria-label="Geser ke atas"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveMarketingContact(idx, -1)}
+                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Geser ke bawah"
+                              disabled={idx === marketingContactsList.length - 1}
+                              onClick={() => handleMoveMarketingContact(idx, 1)}
+                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Hapus ${contact.name || 'kontak'}`}
+                              onClick={() => handleRemoveMarketingContact(idx)}
+                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#B42318] hover:bg-[#FCECEB] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={isBusy || isImageProcessing}
+                  onClick={async () => {
+                    for (let i = 0; i < marketingContactsList.length; i += 1) {
+                      const entry = marketingContactsList[i];
+                      if (entry.name.trim().length < 2) {
+                        notify('err', `Nama marketing #${i + 1} wajib diisi minimal 2 karakter.`);
+                        return;
+                      }
+                      const normalized = normalizeWhatsAppNumber(entry.whatsappNumber);
+                      if (!/^[0-9]{8,20}$/.test(normalized)) {
+                        notify(
+                          'err',
+                          `Nomor WhatsApp untuk "${entry.name.trim()}" belum valid (minimal 8 digit angka).`,
+                        );
+                        return;
+                      }
+                    }
+
+                    setIsBusy(true);
+                    try {
+                      await saveSiteSettings(settingsForm);
+                      notify('ok', 'Pengaturan situs dan kontak marketing berhasil disimpan.');
+                    } catch (err) {
+                      notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
+                    } finally {
+                      setIsBusy(false);
+                    }
+                  }}
+                  className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isImageProcessing ? 'Mengoptimalkan Logo...' : 'Simpan Pengaturan Situs'}
+                </button>
+              </div>
+            </section>
+
+            {/* Interactive Map Points Manager */}
+            <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#9A6B3F]" />
+                  <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
+                    Titik Peta Lokasi & Fasilitas ({mapPoints.length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNewMapPoint(true);
+                    setEditingMapPoint({
+                      id: slugifyId('mp', 'lokasi'),
+                      name: '',
+                      category: 'Komersial',
+                      mapLayer: 'regional',
+                      xPercent: 50,
+                      yPercent: 50,
+                      distanceLabel: '2,0 km',
+                      travelMinutes: 5,
+                      description: '',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1C1B18] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Titik Peta</span>
+                </button>
+              </div>
+
+              {editingMapPoint && (
+                <div className="p-4 bg-[#FAF8F4] border border-[#9A6B3F] rounded-xl space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <input
+                      type="text"
+                      placeholder="Nama Lokasi"
+                      value={editingMapPoint.name}
+                      onChange={(e) =>
+                        setEditingMapPoint({ ...editingMapPoint, name: e.target.value })
+                      }
+                      className="px-3 py-2 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                    <select
+                      value={editingMapPoint.category}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          category: e.target.value as MapCategory,
+                        })
+                      }
+                      className="px-3 py-2 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="Klaster">Klaster</option>
+                      <option value="Transportasi">Transportasi</option>
+                      <option value="Kesehatan">Kesehatan</option>
+                      <option value="Pendidikan">Pendidikan</option>
+                      <option value="Komersial">Komersial</option>
+                    </select>
+                    <select
+                      value={editingMapPoint.mapLayer}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          mapLayer: e.target.value as MapLayer,
+                        })
+                      }
+                      className="px-3 py-2 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                    >
+                      <option value="regional">Peta Kawasan</option>
+                      <option value="masterplan">Masterplan Klaster</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Jarak (cth: 2,4 km)"
+                      value={editingMapPoint.distanceLabel}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          distanceLabel: e.target.value,
+                        })
+                      }
+                      className="px-3 py-2 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      placeholder="Koordinat X (0-100)"
+                      value={editingMapPoint.xPercent}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          xPercent: Number(e.target.value),
+                        })
+                      }
+                      className="px-3 py-2 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      placeholder="Koordinat Y (0-100)"
+                      value={editingMapPoint.yPercent}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          yPercent: Number(e.target.value),
+                        })
+                      }
+                      className="px-3 py-2 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Waktu (menit)"
+                      value={editingMapPoint.travelMinutes}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          travelMinutes: Number(e.target.value),
+                        })
+                      }
+                      className="px-3 py-2 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Deskripsi singkat"
+                      value={editingMapPoint.description}
+                      onChange={(e) =>
+                        setEditingMapPoint({
+                          ...editingMapPoint,
+                          description: e.target.value,
+                        })
+                      }
+                      className="px-3 py-2 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingMapPoint(null)}
+                      className="px-3 py-1.5 text-xs bg-[#F2EFE9] rounded-lg cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!editingMapPoint.name.trim() || !editingMapPoint.description.trim()) {
+                          notify('err', 'Nama lokasi dan deskripsi wajib diisi.');
+                          return;
+                        }
+                        await saveMapPoint(editingMapPoint, isNewMapPoint);
+                        notify('ok', 'Titik peta disimpan.');
+                        setEditingMapPoint(null);
+                      }}
+                      className="px-4 py-1.5 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg cursor-pointer"
+                    >
+                      Simpan Titik
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E3DDD3] text-[11px] font-mono text-[#666159]">
+                      <th className="py-2.5 px-3">Nama Lokasi</th>
+                      <th className="py-2.5 px-3">Layer</th>
+                      <th className="py-2.5 px-3">Kategori</th>
+                      <th className="py-2.5 px-3">Jarak / Koordinat</th>
+                      <th className="py-2.5 px-3 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E3DDD3]">
+                    {mapPoints.map((mp) => (
+                      <tr key={mp.id}>
+                        <td className="py-2.5 px-3 font-medium text-[#1C1B18]">{mp.name}</td>
+                        <td className="py-2.5 px-3 text-[#666159]">
+                          {mp.mapLayer === 'regional' ? 'Kawasan' : 'Masterplan'}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#666159]">{mp.category}</td>
+                        <td className="py-2.5 px-3 font-mono text-[#666159]">
+                          {mp.distanceLabel} ({mp.xPercent}%, {mp.yPercent}%)
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsNewMapPoint(false);
+                              setEditingMapPoint(mp);
+                            }}
+                            className="px-2.5 py-1 bg-[#F2EFE9] rounded-md cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteMapPoint(mp.id);
+                              notify('ok', 'Titik peta dihapus.');
+                            }}
+                            className="p-1 text-[#B42318] hover:bg-[#FCECEB] rounded-md cursor-pointer inline-flex align-middle"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,515 @@
+import { ArrowRight, Compass, MessageCircle } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AdminPanel } from './components/AdminPanel';
+import { BlogSection } from './components/BlogSection';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FaqSection } from './components/FaqSection';
+import { GalleryAndUnitsSection } from './components/GalleryAndUnitsSection';
+import { InteractiveMapSection } from './components/InteractiveMapSection';
+import { Navbar } from './components/Navbar';
+import { QuickContactSection } from './components/QuickContactSection';
+import { ResilientImage } from './components/ResilientImage';
+import { VirtualTour360Viewer } from './components/VirtualTour360Viewer';
+import {
+  DEFAULT_ARTICLES,
+  DEFAULT_FAQS,
+  DEFAULT_GALLERY_ITEMS,
+  DEFAULT_MAP_POINTS,
+  DEFAULT_SITE_SETTINGS,
+  DEFAULT_UNITS,
+  IMG_HERO,
+} from './data/seedData';
+import {
+  setAuthToken,
+  subscribeAllUserProfiles,
+  subscribeArticles,
+  subscribeFaqs,
+  subscribeGallery,
+  subscribeInquiries,
+  subscribeMapPoints,
+  subscribeSiteSettings,
+  subscribeUnits,
+} from './lib/apiService';
+import type {
+  Article,
+  FaqItem,
+  GalleryItem,
+  Inquiry,
+  MapPoint,
+  SiteSettings,
+  Unit,
+  UserProfile,
+} from './types';
+
+function isAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return path === '/admin' || path === '/admin/' || hash === '#admin' || hash === '#/admin';
+}
+
+function MainApplication() {
+  const [activeView, setActiveView] = useState<'public' | 'admin'>(() =>
+    isAdminRoute() ? 'admin' : 'public',
+  );
+
+  // Auth & Role State (in-memory session; Bearer token held in apiService memory)
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authReady] = useState<boolean>(true);
+
+  // Database Collections State
+  const [fsUnits, setFsUnits] = useState<Unit[]>([]);
+  const [fsGallery, setFsGallery] = useState<GalleryItem[]>([]);
+  const [fsArticles, setFsArticles] = useState<Article[]>([]);
+  const [fsFaqs, setFsFaqs] = useState<FaqItem[]>([]);
+  const [fsMapPoints, setFsMapPoints] = useState<MapPoint[]>([]);
+  const [fsSettings, setFsSettings] = useState<SiteSettings | null>(null);
+  const [inquiries, setInquiries] = useState<Inquiry[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+
+  // Interactive UI State
+  const [inlineTourUnitId, setInlineTourUnitId] = useState<string>(DEFAULT_UNITS[0].id);
+  const [modalTourState, setModalTourState] = useState<{
+    unit: Unit;
+    roomId?: string;
+  } | null>(null);
+  const [preselectedContactUnit, setPreselectedContactUnit] = useState<string | undefined>(
+    undefined,
+  );
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setActiveView(isAdminRoute() ? 'admin' : 'public');
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  const isBootstrapAdminVerified = useMemo(() => {
+    return Boolean(userProfile && userProfile.status === 'aktif' && userProfile.role === 'admin');
+  }, [userProfile]);
+
+  const effectiveRole: 'admin' | 'staf' | null = useMemo(() => {
+    if (!userProfile || userProfile.status !== 'aktif') return null;
+    if (userProfile.role === 'admin' || userProfile.role === 'staf') {
+      return userProfile.role;
+    }
+    return null;
+  }, [userProfile]);
+
+  // Public real-time Firestore subscriptions
+  useEffect(() => {
+    const unsubUnits = subscribeUnits(setFsUnits);
+    const unsubGallery = subscribeGallery(setFsGallery);
+    const unsubMap = subscribeMapPoints(setFsMapPoints);
+    const unsubSettings = subscribeSiteSettings(setFsSettings);
+    return () => {
+      unsubUnits();
+      unsubGallery();
+      unsubMap();
+      unsubSettings();
+    };
+  }, []);
+
+  // Articles & FAQs subscription (drafts included only when bootstrap admin is authenticated & verified)
+  useEffect(() => {
+    const unsubArticles = subscribeArticles(isBootstrapAdminVerified, setFsArticles);
+    const unsubFaqs = subscribeFaqs(isBootstrapAdminVerified, setFsFaqs);
+    return () => {
+      unsubArticles();
+      unsubFaqs();
+    };
+  }, [isBootstrapAdminVerified]);
+
+  // Protected Bootstrap Admin-only list subscriptions (inquiries & full users directory)
+  useEffect(() => {
+    if (!isBootstrapAdminVerified) {
+      setInquiries([]);
+      setAllUsers([]);
+      return;
+    }
+    const unsubInquiries = subscribeInquiries(setInquiries);
+    const unsubUsers = subscribeAllUserProfiles(setAllUsers);
+    return () => {
+      unsubInquiries();
+      unsubUsers();
+    };
+  }, [isBootstrapAdminVerified]);
+
+  // Use Firestore data if populated, else graceful curated showcase defaults
+  const units = useMemo(
+    () => (fsUnits.length > 0 ? fsUnits : DEFAULT_UNITS),
+    [fsUnits],
+  );
+  const galleryItems = useMemo(
+    () => (fsGallery.length > 0 ? fsGallery : DEFAULT_GALLERY_ITEMS),
+    [fsGallery],
+  );
+  const articles = useMemo(
+    () => (fsArticles.length > 0 ? fsArticles : DEFAULT_ARTICLES),
+    [fsArticles],
+  );
+  const faqs = useMemo(
+    () => (fsFaqs.length > 0 ? fsFaqs : DEFAULT_FAQS),
+    [fsFaqs],
+  );
+  const mapPoints = useMemo(
+    () => (fsMapPoints.length > 0 ? fsMapPoints : DEFAULT_MAP_POINTS),
+    [fsMapPoints],
+  );
+  const settings = useMemo(() => {
+    if (!fsSettings) return DEFAULT_SITE_SETTINGS;
+    return {
+      ...DEFAULT_SITE_SETTINGS,
+      ...fsSettings,
+      marketingContacts:
+        fsSettings.marketingContacts !== undefined
+          ? fsSettings.marketingContacts
+          : DEFAULT_SITE_SETTINGS.marketingContacts,
+    };
+  }, [fsSettings]);
+
+  const isFirestoreSeeded = fsUnits.length > 0 && fsSettings !== null && fsFaqs.length > 0;
+
+  const inlineTourUnit = useMemo(() => {
+    return units.find((u) => u.id === inlineTourUnitId) || units[0];
+  }, [units, inlineTourUnitId]);
+
+  const scrollToSection = (sectionId: string) => {
+    if (activeView !== 'public') {
+      setActiveView('public');
+      window.setTimeout(() => {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+      return;
+    }
+    if (sectionId === 'hero') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleScheduleUnit = (unitName: string) => {
+    setPreselectedContactUnit(unitName);
+    scrollToSection('kontak');
+  };
+
+  const exitAdminToPublic = () => {
+    setActiveView('public');
+    if (isAdminRoute()) {
+      window.history.pushState(null, '', '/');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F4] text-[#1C1B18] flex flex-col">
+      <Navbar
+        brandName={settings.developerName}
+        logoUrl={settings.logoUrl}
+        onNavigateSection={scrollToSection}
+        onQuickSchedule={() => scrollToSection('kontak')}
+      />
+
+      {activeView === 'admin' ? (
+        <AdminPanel
+          user={userProfile}
+          authReady={authReady}
+          userProfile={userProfile}
+          allUsers={allUsers}
+          effectiveRole={effectiveRole}
+          isFirestoreSeeded={isFirestoreSeeded}
+          units={units}
+          galleryItems={galleryItems}
+          articles={articles}
+          faqs={faqs}
+          mapPoints={mapPoints}
+          inquiries={inquiries}
+          settings={settings}
+          onExitAdmin={exitAdminToPublic}
+          onProfileSynced={(profile) => {
+            setUserProfile(profile);
+          }}
+          onLogout={() => {
+            setAuthToken(null);
+            setUserProfile(null);
+          }}
+        />
+      ) : (
+        <main className="flex-1">
+          {/* HERO SECTION */}
+          <section id="hero" className="pt-10 pb-16 md:pt-14 md:pb-20">
+            <div className="max-w-[1280px] mx-auto px-5 md:px-8">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+                {/* Left Column: Architectural Editorial Typography */}
+                <div className="lg:col-span-6 flex flex-col justify-center py-2 md:py-6">
+                  <p className="text-xs font-mono text-[#9A6B3F] mb-4">
+                    {settings.tagline}
+                  </p>
+                  <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-semibold tracking-tight text-[#1C1B18] leading-[1.08] text-balance">
+                    {settings.heroHeadline}
+                  </h1>
+                  <p className="mt-5 text-base md:text-lg text-[#666159] leading-relaxed max-w-xl">
+                    {settings.heroSubheadline}
+                  </p>
+
+                  <div className="mt-8 flex flex-wrap items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('hunian')}
+                      className="inline-flex items-center gap-2.5 px-6 py-3.5 bg-[#9A6B3F] text-white text-sm font-semibold rounded-xl hover:bg-[#7D5530] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Jelajahi Koleksi Unit</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('tur-360')}
+                      className="inline-flex items-center gap-2 px-5 py-3.5 bg-[#F2EFE9] text-[#1C1B18] border border-[#E3DDD3] text-sm font-semibold rounded-xl hover:bg-[#EAE4D8] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Compass className="w-4 h-4 text-[#9A6B3F]" />
+                      <span>Coba Tur 360°</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right Column: Dominant 16:9 Architectural Focal Image */}
+                <div className="lg:col-span-6">
+                  <div className="h-full min-h-[320px] md:min-h-[420px] rounded-2xl overflow-hidden border border-[#E3DDD3] bg-[#EFECE6]">
+                    <ResilientImage
+                      src={IMG_HERO}
+                      alt={`Kawasan hunian ${settings.developerName}`}
+                      fallbackTitle={settings.developerName}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Full-Width Proof Metric Strip Below Hero Split */}
+              <div className="mt-12 pt-8 border-t border-[#E3DDD3] grid grid-cols-1 sm:grid-cols-3 gap-6">
+                <div>
+                  <span className="block text-xs text-[#666159]">Rekam Jejak Pengembang</span>
+                  <span className="font-mono text-2xl md:text-3xl font-semibold text-[#1C1B18] mt-1 block">
+                    {settings.unitsDeliveredLabel}
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    Diserahterimakan tepat waktu dengan legalitas SHM terpecah
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-xs text-[#666159]">Skala Rencana Induk</span>
+                  <span className="font-mono text-2xl md:text-3xl font-semibold text-[#1C1B18] mt-1 block">
+                    {settings.masterplanAreaLabel}
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    Tiga klaster privat dengan jaringan utilitas kabel bawah tanah
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-xs text-[#666159]">Komitmen Ekologi Tapak</span>
+                  <span className="font-mono text-2xl md:text-3xl font-semibold text-[#1C1B18] mt-1 block">
+                    {settings.greenSpaceLabel}
+                  </span>
+                  <span className="text-xs text-[#666159] mt-1 block">
+                    Koridor taman botani, jalur pedestrian, dan sumur resapan terpadu
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 01. UNIT RESIDENSIAL & GALERI INTERAKTIF */}
+          <GalleryAndUnitsSection
+            units={units}
+            galleryItems={galleryItems}
+            marketingContacts={settings.marketingContacts ?? []}
+            developerName={settings.developerName}
+            onLaunchTour={(unit, roomId) => setModalTourState({ unit, roomId })}
+            onScheduleUnit={handleScheduleUnit}
+          />
+
+          {/* 02. TUR VIRTUAL 360° INTERAKTIF MULTI-RUANGAN */}
+          <section id="tur-360" className="py-20 md:py-24 border-t border-[#E3DDD3]">
+            <div className="max-w-[1280px] mx-auto px-5 md:px-8">
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-8">
+                <div className="max-w-2xl">
+                  <p className="text-xs font-mono text-[#9A6B3F] mb-2">
+                    02. Inspeksi Ruang Virtual 360°
+                  </p>
+                  <h2 className="font-display text-3xl md:text-5xl font-semibold tracking-tight text-[#1C1B18] text-balance">
+                    Jelajahi Setiap Sudut Ruangan Secara Menyeluruh
+                  </h2>
+                  <p className="mt-3 text-base text-[#666159] leading-relaxed">
+                    Pilih tipe unit di bawah, seret layar untuk menoleh 360°, dan klik
+                    penanda arah di dalam ruangan untuk berpindah antar-ruang secara mulus.
+                  </p>
+                </div>
+
+                {/* Unit Selector Tabs for 360° Tour */}
+                <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl self-start">
+                  {units.map((u) => {
+                    const active = inlineTourUnit?.id === u.id;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => setInlineTourUnitId(u.id)}
+                        className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#1C1B18] text-[#FAF8F4]'
+                            : 'text-[#666159] hover:text-[#1C1B18]'
+                        }`}
+                      >
+                        {u.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {inlineTourUnit && (
+                <VirtualTour360Viewer
+                  unit={inlineTourUnit}
+                  onToggleFullscreen={() => setModalTourState({ unit: inlineTourUnit })}
+                  onRequestSchedule={handleScheduleUnit}
+                />
+              )}
+            </div>
+          </section>
+
+          {/* 03. PETA LOKASI & MASTERPLAN INTERAKTIF */}
+          <InteractiveMapSection
+            points={mapPoints}
+            officeAddress={settings.officeAddress}
+            mapsExternalUrl={settings.mapsExternalUrl}
+          />
+
+          {/* 04. BLOG BERITA & EDUKASI PROPERTI */}
+          <BlogSection articles={articles} />
+
+          {/* 05. PERTANYAAN UMUM CALON PEMBELI (FAQ) */}
+          <FaqSection
+            faqs={faqs}
+            developerName={settings.developerName}
+            whatsappNumber={settings.whatsappNumber}
+            onJumpSection={(sectionId, preselectedTopic) => {
+              if (preselectedTopic) {
+                setPreselectedContactUnit(preselectedTopic);
+              }
+              scrollToSection(sectionId);
+            }}
+          />
+
+          {/* 06. KONTAK CEPAT & PENJADWALAN */}
+          <QuickContactSection
+            settings={settings}
+            units={units}
+            preselectedUnit={preselectedContactUnit}
+          />
+        </main>
+      )}
+
+      {/* Quiet Editorial Footer */}
+      <footer className="border-t border-[#E3DDD3] bg-[#FAF8F4] py-10">
+        <div className="max-w-[1280px] mx-auto px-5 md:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-[#666159]">
+          <div>
+            <p className="font-display text-xl font-semibold text-[#1C1B18]">
+              {settings.developerName}
+            </p>
+            <p className="mt-1">{settings.officeAddress}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-6">
+            <button
+              type="button"
+              onClick={() => scrollToSection('hunian')}
+              className="hover:text-[#1C1B18] cursor-pointer"
+            >
+              Koleksi Hunian
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('tur-360')}
+              className="hover:text-[#1C1B18] cursor-pointer"
+            >
+              Tur 360°
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('lokasi')}
+              className="hover:text-[#1C1B18] cursor-pointer"
+            >
+              Peta Lokasi
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('berita')}
+              className="hover:text-[#1C1B18] cursor-pointer"
+            >
+              Berita Properti
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('faq')}
+              className="hover:text-[#1C1B18] cursor-pointer"
+            >
+              FAQ Pembeli
+            </button>
+          </div>
+          <p className="font-mono">
+            © {new Date().getFullYear()} {settings.developerName}
+          </p>
+        </div>
+      </footer>
+
+      {/* Floating Quick WhatsApp Action (Public view only, compact <15% height) */}
+      {activeView === 'public' && (
+        <a
+          href={`https://wa.me/${settings.whatsappNumber}?text=${encodeURIComponent(
+            `Halo tim ${settings.developerName}, saya ingin informasi ketersediaan unit terbaru.`,
+          )}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Konsultasi cepat via WhatsApp"
+          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 px-4 py-3 bg-[#1C1B18] text-[#FAF8F4] text-xs font-semibold rounded-xl shadow-lg border border-white/10 hover:bg-[#9A6B3F] transition-colors"
+        >
+          <MessageCircle className="w-4 h-4" />
+          <span className="hidden sm:inline">Konsultasi Cepat</span>
+        </a>
+      )}
+
+      {/* Fullscreen 360° Tour Modal */}
+      {modalTourState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Tur 360 ${modalTourState.unit.name}`}
+          className="fixed inset-0 z-50 bg-[#1C1B18]"
+        >
+          <VirtualTour360Viewer
+            unit={modalTourState.unit}
+            initialRoomId={modalTourState.roomId}
+            isFullscreenModal
+            onCloseModal={() => setModalTourState(null)}
+            onRequestSchedule={(unitName) => {
+              setModalTourState(null);
+              handleScheduleUnit(unitName);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApplication />
+    </ErrorBoundary>
+  );
+}

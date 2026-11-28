@@ -1,0 +1,604 @@
+{
+  "entities": {
+    "Unit": {
+      "title": "Unit Perumahan",
+      "description": "Data unit hunian beserta spesifikasi arsitektur, harga, galeri, dan daftar ruangan tur virtual 360 derajat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "cluster": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "typeLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "priceIdr": {
+          "type": "number"
+        },
+        "landAreaSqm": {
+          "type": "number"
+        },
+        "buildingAreaSqm": {
+          "type": "number"
+        },
+        "bedrooms": {
+          "type": "number"
+        },
+        "bathrooms": {
+          "type": "number"
+        },
+        "carports": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Tersedia", "Terbatas", "Terjual"]
+        },
+        "heroImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000
+        },
+        "galleryImages": {
+          "type": "array"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2500
+        },
+        "highlights": {
+          "type": "array"
+        },
+        "virtualTourRooms": {
+          "type": "array"
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "cluster",
+        "typeLabel",
+        "priceIdr",
+        "landAreaSqm",
+        "buildingAreaSqm",
+        "bedrooms",
+        "bathrooms",
+        "carports",
+        "status",
+        "heroImage",
+        "galleryImages",
+        "description",
+        "highlights",
+        "virtualTourRooms",
+        "featured",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GalleryItem": {
+      "title": "Item Galeri Kawasan",
+      "description": "Foto arsitektur, interior, fasilitas, dan progres pembangunan untuk galeri interaktif.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Eksterior", "Interior", "Fasilitas", "Progres"]
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300
+        },
+        "unitRefId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "order": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "category", "imageUrl", "caption", "order", "createdAt"]
+    },
+    "Article": {
+      "title": "Artikel Blog & Berita",
+      "description": "Pembaruan proyek dan artikel edukasi properti untuk pengunjung.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Pembaruan Proyek", "Edukasi Properti", "Tips KPR & Legalitas"]
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 360
+        },
+        "content": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 12000
+        },
+        "coverImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "readTimeMinutes": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "excerpt",
+        "content",
+        "coverImage",
+        "authorName",
+        "readTimeMinutes",
+        "published",
+        "publishedAt",
+        "updatedAt"
+      ]
+    },
+    "FaqItem": {
+      "title": "FAQ Calon Pembeli",
+      "description": "Daftar pertanyaan umum seputar simulasi KPR, booking fee, dan kunjungan lokasi.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 200
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Simulasi KPR", "Booking Fee", "Kunjungan Lokasi"]
+        },
+        "ctaType": {
+          "type": "string",
+          "enum": ["none", "kpr", "tour360", "kontak"]
+        },
+        "ctaLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "answer",
+        "category",
+        "ctaType",
+        "order",
+        "published",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MapPoint": {
+      "title": "Titik Peta Lokasi",
+      "description": "Titik fasilitas sekitar atau klaster pada peta interaktif tanpa API.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Klaster", "Transportasi", "Kesehatan", "Pendidikan", "Komersial"]
+        },
+        "mapLayer": {
+          "type": "string",
+          "enum": ["regional", "masterplan"]
+        },
+        "xPercent": {
+          "type": "number"
+        },
+        "yPercent": {
+          "type": "number"
+        },
+        "distanceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "travelMinutes": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "mapLayer",
+        "xPercent",
+        "yPercent",
+        "distanceLabel",
+        "travelMinutes",
+        "description"
+      ]
+    },
+    "Inquiry": {
+      "title": "Pesan Kontak Cepat & Prospek",
+      "description": "Permintaan konsultasi atau jadwal survei dari calon pembeli (berisi PII terlindungi).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 24,
+          "pattern": "^[0-9+\\-\\s()]{8,24}$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "interestedUnit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preferredDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Baru", "Dihubungi", "Jadwal Survei", "Selesai"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "fullName",
+        "phone",
+        "email",
+        "interestedUnit",
+        "message",
+        "status",
+        "createdAt"
+      ]
+    },
+    "SiteSettings": {
+      "title": "Pengaturan Profil Pengembang",
+      "description": "Konfigurasi profil Kemala Nawasena Residence, logo header, informasi kontak cepat, dan metrik utama.",
+      "type": "object",
+      "properties": {
+        "developerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 180
+        },
+        "heroHeadline": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 160
+        },
+        "heroSubheadline": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 400
+        },
+        "officeAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 240
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^[0-9]{8,20}$"
+        },
+        "marketingContacts": {
+          "type": "array",
+          "description": "Daftar kontak multi-marketing (maksimal 15 entri, masing-masing berisi id, name, dan whatsappNumber) yang tampil otomatis di setiap kartu Hunian dan modal Detail Unit."
+        },
+        "contactEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "operatingHours": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 100
+        },
+        "mapsExternalUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300
+        },
+        "unitsDeliveredLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "masterplanAreaLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "greenSpaceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "developerName",
+        "tagline",
+        "heroHeadline",
+        "heroSubheadline",
+        "officeAddress",
+        "whatsappNumber",
+        "contactEmail",
+        "operatingHours",
+        "mapsExternalUrl",
+        "unitsDeliveredLabel",
+        "masterplanAreaLabel",
+        "greenSpaceLabel",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "Profil Pengguna & Peran",
+      "description": "Data akun terdaftar dengan peran bertingkat (admin, staf, pengguna) dan status aktif/nonaktif.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staf", "pengguna"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "nonaktif"]
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "Akun Admin Terotorisasi",
+      "description": "Daftar UID dan email administrator warisan.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Katalog unit perumahan dan ruangan tur 360 derajat"
+    },
+    "/gallery/{itemId}": {
+      "schema": { "$ref": "#/entities/GalleryItem" },
+      "description": "Galeri foto interaktif kawasan dan unit"
+    },
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "Blog berita pembaruan proyek dan artikel edukasi properti"
+    },
+    "/faqs/{faqId}": {
+      "schema": { "$ref": "#/entities/FaqItem" },
+      "description": "Pertanyaan umum calon pembeli seputar simulasi KPR, booking fee, dan kunjungan lokasi"
+    },
+    "/mapPoints/{pointId}": {
+      "schema": { "$ref": "#/entities/MapPoint" },
+      "description": "Titik lokasi fasilitas umum dan klaster pada peta interaktif"
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/Inquiry" },
+      "description": "Data prospek dan pesan kontak cepat pengunjung (PII khusus admin & staf)"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Pengaturan profil pengembang dan kanal kontak cepat"
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna terdaftar dengan peran bertingkat dan status aktif"
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Dokumen peran admin terotorisasi"
+    }
+  }
+}
