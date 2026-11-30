@@ -101,6 +101,7 @@ model SiteSettings {
   officeAddress       String
   whatsappNumber      String
   marketingContacts   Json?
+  kprSettings         Json?
   contactEmail        String
   operatingHours      String
   mapsExternalUrl     String

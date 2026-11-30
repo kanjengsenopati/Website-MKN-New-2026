@@ -366,7 +366,7 @@ export async function saveUnit(unit: Unit, isNew: boolean): Promise<void> {
       .map((imgUrl) => (imgUrl || '').trim().slice(0, MAX_IMAGE_STRING_LENGTH))
       .filter(Boolean)
       .slice(0, 16),
-    description: unit.description.trim().slice(0, 2500),
+    description: (unit.description || '').trim().slice(0, 2500),
     highlights: unit.highlights.slice(0, 12),
     virtualTourRooms: unit.virtualTourRooms.slice(0, 10).map((room) => ({
       ...room,

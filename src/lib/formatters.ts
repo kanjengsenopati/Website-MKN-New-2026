@@ -1,3 +1,5 @@
+import type { KprSettings } from '../types';
+
 const INDONESIAN_MONTHS_SHORT = [
   'Jan',
   'Feb',
@@ -96,16 +98,107 @@ export function slugifyId(prefix: string, raw: string): string {
   return `${prefix}-${clean || 'item'}-${suffix}`;
 }
 
+export const DEFAULT_KPR_SETTINGS: KprSettings = {
+  annualInterestRatePercent: 6.5,
+  minDpPercent: 10,
+  defaultDpPercent: 20,
+  maxDpPercent: 40,
+  tenorOptionsYears: [10, 15, 20],
+  defaultTenorYears: 15,
+  rateNote: 'Suku bunga acuan KPR bank rekanan',
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+export function normalizeKprSettings(raw?: Partial<KprSettings> | null): KprSettings {
+  const rateRaw = clampNumber(
+    raw?.annualInterestRatePercent,
+    0.5,
+    25,
+    DEFAULT_KPR_SETTINGS.annualInterestRatePercent,
+  );
+  const annualInterestRatePercent = Math.round(rateRaw * 100) / 100;
+
+  const minDpPercent = Math.round(
+    clampNumber(raw?.minDpPercent, 5, 60, DEFAULT_KPR_SETTINGS.minDpPercent),
+  );
+  const maxDpPercent = Math.round(
+    clampNumber(
+      raw?.maxDpPercent,
+      minDpPercent,
+      80,
+      Math.max(minDpPercent, DEFAULT_KPR_SETTINGS.maxDpPercent),
+    ),
+  );
+  const defaultDpPercent = Math.round(
+    clampNumber(
+      raw?.defaultDpPercent,
+      minDpPercent,
+      maxDpPercent,
+      Math.min(maxDpPercent, Math.max(minDpPercent, DEFAULT_KPR_SETTINGS.defaultDpPercent)),
+    ),
+  );
+
+  const rawTenors = Array.isArray(raw?.tenorOptionsYears)
+    ? raw.tenorOptionsYears
+        .map((n) => Math.round(Number(n)))
+        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 35)
+    : [];
+  const tenorOptionsYears =
+    rawTenors.length > 0
+      ? Array.from(new Set(rawTenors)).sort((a, b) => a - b)
+      : [...DEFAULT_KPR_SETTINGS.tenorOptionsYears];
+
+  const candidateDefaultTenor = Math.round(
+    Number(raw?.defaultTenorYears ?? DEFAULT_KPR_SETTINGS.defaultTenorYears),
+  );
+  let defaultTenorYears = tenorOptionsYears.includes(candidateDefaultTenor)
+    ? candidateDefaultTenor
+    : tenorOptionsYears[Math.floor(tenorOptionsYears.length / 2)] ?? tenorOptionsYears[0];
+
+  if (!tenorOptionsYears.includes(defaultTenorYears)) {
+    defaultTenorYears = tenorOptionsYears[0];
+  }
+
+  const rateNote =
+    raw && 'rateNote' in raw
+      ? String(raw.rateNote ?? '').trim().slice(0, 120)
+      : (DEFAULT_KPR_SETTINGS.rateNote ?? '');
+
+  return {
+    annualInterestRatePercent,
+    minDpPercent,
+    defaultDpPercent,
+    maxDpPercent,
+    tenorOptionsYears,
+    defaultTenorYears,
+    rateNote,
+  };
+}
+
+export function calculateLoanPrincipal(priceIdr: number, dpPercent: number): number {
+  if (!Number.isFinite(priceIdr) || priceIdr <= 0) return 0;
+  const safeDp = clampNumber(dpPercent, 0, 99, 0);
+  return Math.round(priceIdr * (1 - safeDp / 100));
+}
+
 export function calculateMonthlyKpr(
   priceIdr: number,
   dpPercent: number,
   annualRatePercent: number,
   tenorYears: number,
 ): number {
-  const principal = priceIdr * (1 - dpPercent / 100);
-  const monthlyRate = annualRatePercent / 100 / 12;
-  const totalMonths = tenorYears * 12;
-  if (monthlyRate <= 0 || totalMonths <= 0) return principal / Math.max(1, totalMonths);
+  const principal = calculateLoanPrincipal(priceIdr, dpPercent);
+  if (principal <= 0) return 0;
+  const safeTenor = Math.max(1, Math.round(Number.isFinite(tenorYears) ? tenorYears : 15));
+  const safeRate = Math.max(0, Number.isFinite(annualRatePercent) ? annualRatePercent : 0);
+  const monthlyRate = safeRate / 100 / 12;
+  const totalMonths = safeTenor * 12;
+  if (monthlyRate <= 0) return Math.round(principal / totalMonths);
   const factor = Math.pow(1 + monthlyRate, totalMonths);
   return Math.round((principal * monthlyRate * factor) / (factor - 1));
 }

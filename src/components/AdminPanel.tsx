@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowUp,
   Building2,
+  Calculator,
   CheckCircle2,
   Compass,
   Database,
@@ -47,10 +48,15 @@ import {
   updateInquiryStatus,
 } from '../lib/apiService';
 import {
+  calculateLoanPrincipal,
+  calculateMonthlyKpr,
+  DEFAULT_KPR_SETTINGS,
   formatDateDdMmmYyyy,
   formatFirestoreDate,
   formatIdr,
+  formatIdrFull,
   formatWhatsAppDisplay,
+  normalizeKprSettings,
   normalizeWhatsAppNumber,
   slugifyId,
 } from '../lib/formatters';
@@ -73,6 +79,7 @@ import {
   type GalleryItem,
   type Inquiry,
   type InquiryStatus,
+  type KprSettings,
   type MapCategory,
   type MapLayer,
   type MapPoint,
@@ -185,16 +192,28 @@ export function AdminPanel({
   const [settingsForm, setSettingsForm] = useState<SiteSettings>(() => ({
     ...settings,
     marketingContacts: settings.marketingContacts ?? [],
+    kprSettings: normalizeKprSettings(settings.kprSettings),
   }));
 
   useEffect(() => {
     setSettingsForm({
       ...settings,
       marketingContacts: settings.marketingContacts ?? [],
+      kprSettings: normalizeKprSettings(settings.kprSettings),
     });
   }, [settings]);
 
   const marketingContactsList: MarketingContact[] = settingsForm.marketingContacts ?? [];
+  const kprForm: KprSettings = settingsForm.kprSettings ?? DEFAULT_KPR_SETTINGS;
+  const updateKprForm = (patch: Partial<KprSettings>) => {
+    setSettingsForm((prev) => ({
+      ...prev,
+      kprSettings: {
+        ...(prev.kprSettings ?? DEFAULT_KPR_SETTINGS),
+        ...patch,
+      },
+    }));
+  };
 
   const handleAddMarketingContact = () => {
     if (marketingContactsList.length >= MAX_MARKETING_CONTACTS) {
@@ -325,8 +344,7 @@ export function AdminPanel({
       status: 'Tersedia',
       heroImage: IMG_UNIT_ARSA,
       galleryImages: [IMG_UNIT_ARSA, IMG_PANO_LIVING],
-      description:
-        'Hunian tropis kontemporer dengan pencahayaan alami maksimal dan tata ruang terbuka.',
+      description: '',
       highlights: ['Sertifikat Hak Milik (SHM)', 'Plafon tinggi 3,6 meter'],
       virtualTourRooms: [
         {
@@ -1340,13 +1358,17 @@ export function AdminPanel({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium mb-1">Deskripsi Arsitektur *</label>
+                  <label className="block text-xs font-medium mb-1">
+                    Deskripsi Arsitektur{' '}
+                    <span className="text-[#666159] font-normal">(Opsional)</span>
+                  </label>
                   <textarea
                     rows={3}
-                    value={editingUnit.description}
+                    value={editingUnit.description ?? ''}
                     onChange={(e) =>
                       setEditingUnit({ ...editingUnit, description: e.target.value })
                     }
+                    placeholder="Tambahkan deskripsi arsitektur unit (opsional — kosongkan jika tidak diperlukan)..."
                     className="w-full px-3 py-2 text-sm border border-[#E3DDD3] rounded-lg"
                   />
                 </div>
@@ -2605,6 +2627,215 @@ export function AdminPanel({
                 )}
               </div>
 
+              {/* KPR Interest Rate & Financing Policy Settings */}
+              <div className="pt-5 border-t border-[#E3DDD3] space-y-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Calculator className="w-4 h-4 text-[#9A6B3F]" />
+                    <h3 className="text-sm font-semibold text-[#1C1B18]">
+                      Pengaturan Suku Bunga & Kebijakan Simulasi KPR
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#666159] mt-0.5">
+                    Suku bunga resmi, batas uang muka (DP), dan pilihan tenor di sini menjadi nilai
+                    acuan awal pada kalkulator KPR publik di setiap modal Detail Unit.
+                  </p>
+                </div>
+
+                <div className="p-4 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                        Suku Bunga Resmi (% p.a.)
+                      </label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={25}
+                        step={0.1}
+                        value={kprForm.annualInterestRatePercent}
+                        onChange={(e) =>
+                          updateKprForm({
+                            annualInterestRatePercent: Number(e.target.value),
+                          })
+                        }
+                        onBlur={() =>
+                          updateKprForm({
+                            annualInterestRatePercent: normalizeKprSettings(kprForm)
+                              .annualInterestRatePercent,
+                          })
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                        DP Minimal (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={60}
+                        step={1}
+                        value={kprForm.minDpPercent}
+                        onChange={(e) =>
+                          updateKprForm({ minDpPercent: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                        DP Default (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={80}
+                        step={1}
+                        value={kprForm.defaultDpPercent}
+                        onChange={(e) =>
+                          updateKprForm({ defaultDpPercent: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1">
+                        DP Maksimal (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={80}
+                        step={1}
+                        value={kprForm.maxDpPercent}
+                        onChange={(e) =>
+                          updateKprForm({ maxDpPercent: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                    <div className="md:col-span-6">
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1.5">
+                        Pilihan Tenor Tersedia (Tahun)
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {[5, 10, 15, 20, 25, 30].map((yr) => {
+                          const selected = kprForm.tenorOptionsYears.includes(yr);
+                          return (
+                            <button
+                              key={yr}
+                              type="button"
+                              onClick={() => {
+                                if (selected) {
+                                  if (kprForm.tenorOptionsYears.length <= 1) {
+                                    notify('err', 'Minimal 1 pilihan tenor harus aktif.');
+                                    return;
+                                  }
+                                  const nextTenors = kprForm.tenorOptionsYears.filter(
+                                    (t) => t !== yr,
+                                  );
+                                  updateKprForm({
+                                    tenorOptionsYears: nextTenors,
+                                    defaultTenorYears: nextTenors.includes(
+                                      kprForm.defaultTenorYears,
+                                    )
+                                      ? kprForm.defaultTenorYears
+                                      : nextTenors[0],
+                                  });
+                                } else {
+                                  const nextTenors = [...kprForm.tenorOptionsYears, yr].sort(
+                                    (a, b) => a - b,
+                                  );
+                                  updateKprForm({ tenorOptionsYears: nextTenors });
+                                }
+                              }}
+                              className={`px-3 py-1.5 text-xs font-mono tabular-nums font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
+                                selected
+                                  ? 'bg-[#1C1B18] text-white border-[#1C1B18]'
+                                  : 'bg-white text-[#666159] border-[#E3DDD3] hover:text-[#1C1B18]'
+                              }`}
+                            >
+                              {yr} Thn
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1.5">
+                        Tenor Default
+                      </label>
+                      <select
+                        value={kprForm.defaultTenorYears}
+                        onChange={(e) =>
+                          updateKprForm({ defaultTenorYears: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      >
+                        {kprForm.tenorOptionsYears.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr} Tahun
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label className="block text-[11px] font-medium text-[#666159] mb-1.5">
+                        Catatan Suku Bunga (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={kprForm.rateNote ?? ''}
+                        onChange={(e) => updateKprForm({ rateNote: e.target.value })}
+                        placeholder="Suku bunga acuan bank rekanan"
+                        className="w-full px-3 py-2 text-xs bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
+                      />
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const previewKpr = normalizeKprSettings(kprForm);
+                    const sampleUnit = units[0];
+                    const samplePrice = sampleUnit?.priceIdr || 2000000000;
+                    const sampleLabel = sampleUnit
+                      ? `${sampleUnit.name} (${formatIdrFull(samplePrice)})`
+                      : `Unit Contoh (${formatIdrFull(samplePrice)})`;
+                    const principal = calculateLoanPrincipal(
+                      samplePrice,
+                      previewKpr.defaultDpPercent,
+                    );
+                    const monthly = calculateMonthlyKpr(
+                      samplePrice,
+                      previewKpr.defaultDpPercent,
+                      previewKpr.annualInterestRatePercent,
+                      previewKpr.defaultTenorYears,
+                    );
+                    return (
+                      <div className="pt-3 border-t border-[#E3DDD3] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="text-[#666159]">
+                          Pratinjau Kalkulator ({sampleLabel}):{' '}
+                          <span className="font-mono tabular-nums text-[#1C1B18]">
+                            DP {previewKpr.defaultDpPercent}% · Pokok {formatIdrFull(principal)} ·{' '}
+                            {previewKpr.annualInterestRatePercent.toFixed(2).replace('.', ',')}% p.a. ·{' '}
+                            {previewKpr.defaultTenorYears} thn
+                          </span>
+                        </div>
+                        <div className="font-mono tabular-nums font-semibold text-[#9A6B3F] whitespace-nowrap">
+                          {formatIdrFull(monthly)} / bln
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -2626,10 +2857,46 @@ export function AdminPanel({
                       }
                     }
 
+                    if (
+                      !Number.isFinite(kprForm.annualInterestRatePercent) ||
+                      kprForm.annualInterestRatePercent < 0.5 ||
+                      kprForm.annualInterestRatePercent > 25
+                    ) {
+                      notify('err', 'Suku bunga KPR harus berada di antara 0,5% hingga 25% p.a.');
+                      return;
+                    }
+                    if (
+                      !Number.isFinite(kprForm.minDpPercent) ||
+                      !Number.isFinite(kprForm.defaultDpPercent) ||
+                      !Number.isFinite(kprForm.maxDpPercent) ||
+                      kprForm.minDpPercent < 5 ||
+                      kprForm.maxDpPercent > 80 ||
+                      kprForm.minDpPercent > kprForm.defaultDpPercent ||
+                      kprForm.defaultDpPercent > kprForm.maxDpPercent
+                    ) {
+                      notify(
+                        'err',
+                        'Batas DP tidak valid. Pastikan 5% ≤ DP Minimal ≤ DP Default ≤ DP Maksimal ≤ 80%.',
+                      );
+                      return;
+                    }
+                    if (kprForm.tenorOptionsYears.length === 0) {
+                      notify('err', 'Pilih minimal 1 opsi tenor KPR.');
+                      return;
+                    }
+
+                    const payloadToSave: SiteSettings = {
+                      ...settingsForm,
+                      kprSettings: normalizeKprSettings(kprForm),
+                    };
+
                     setIsBusy(true);
                     try {
-                      await saveSiteSettings(settingsForm);
-                      notify('ok', 'Pengaturan situs dan kontak marketing berhasil disimpan.');
+                      await saveSiteSettings(payloadToSave);
+                      notify(
+                        'ok',
+                        'Pengaturan situs, kontak marketing, dan suku bunga KPR berhasil disimpan.',
+                      );
                     } catch (err) {
                       notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
                     } finally {

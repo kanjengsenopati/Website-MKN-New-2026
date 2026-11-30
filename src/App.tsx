@@ -30,6 +30,7 @@ import {
   subscribeSiteSettings,
   subscribeUnits,
 } from './lib/apiService';
+import { normalizeKprSettings } from './lib/formatters';
 import type {
   Article,
   FaqItem,
@@ -162,7 +163,12 @@ function MainApplication() {
     [fsMapPoints],
   );
   const settings = useMemo(() => {
-    if (!fsSettings) return DEFAULT_SITE_SETTINGS;
+    if (!fsSettings) {
+      return {
+        ...DEFAULT_SITE_SETTINGS,
+        kprSettings: normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings),
+      };
+    }
     return {
       ...DEFAULT_SITE_SETTINGS,
       ...fsSettings,
@@ -170,6 +176,9 @@ function MainApplication() {
         fsSettings.marketingContacts !== undefined
           ? fsSettings.marketingContacts
           : DEFAULT_SITE_SETTINGS.marketingContacts,
+      kprSettings: normalizeKprSettings(
+        fsSettings.kprSettings ?? DEFAULT_SITE_SETTINGS.kprSettings,
+      ),
     };
   }, [fsSettings]);
 
@@ -331,6 +340,7 @@ function MainApplication() {
             galleryItems={galleryItems}
             marketingContacts={settings.marketingContacts ?? []}
             developerName={settings.developerName}
+            kprSettings={settings.kprSettings}
             onLaunchTour={(unit, roomId) => setModalTourState({ unit, roomId })}
             onScheduleUnit={handleScheduleUnit}
           />

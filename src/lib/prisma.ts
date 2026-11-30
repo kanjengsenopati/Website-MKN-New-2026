@@ -144,6 +144,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
       "officeAddress" TEXT NOT NULL,
       "whatsappNumber" TEXT NOT NULL,
       "marketingContacts" JSONB,
+      "kprSettings" JSONB,
       "contactEmail" TEXT NOT NULL,
       "operatingHours" TEXT NOT NULL,
       "mapsExternalUrl" TEXT NOT NULL,
@@ -152,6 +153,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
       "greenSpaceLabel" TEXT NOT NULL,
       "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
+    `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "kprSettings" JSONB`,
     `CREATE TABLE IF NOT EXISTS "Inquiry" (
       "id" TEXT NOT NULL PRIMARY KEY,
       "fullName" TEXT NOT NULL,

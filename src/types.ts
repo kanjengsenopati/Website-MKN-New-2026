@@ -65,7 +65,7 @@ export interface Unit {
   status: UnitStatus;
   heroImage: string;
   galleryImages: string[];
-  description: string;
+  description?: string;
   highlights: string[];
   virtualTourRooms: VirtualTourRoom[];
   featured: boolean;
@@ -130,6 +130,16 @@ export interface MarketingContact {
 
 export const MAX_MARKETING_CONTACTS = 15;
 
+export interface KprSettings {
+  annualInterestRatePercent: number;
+  minDpPercent: number;
+  defaultDpPercent: number;
+  maxDpPercent: number;
+  tenorOptionsYears: number[];
+  defaultTenorYears: number;
+  rateNote?: string;
+}
+
 export interface SiteSettings {
   developerName: string;
   logoUrl?: string;
@@ -139,6 +149,7 @@ export interface SiteSettings {
   officeAddress: string;
   whatsappNumber: string;
   marketingContacts?: MarketingContact[];
+  kprSettings?: KprSettings;
   contactEmail: string;
   operatingHours: string;
   mapsExternalUrl: string;

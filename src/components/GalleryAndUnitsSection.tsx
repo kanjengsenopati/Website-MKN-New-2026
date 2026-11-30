@@ -8,20 +8,24 @@ import {
   Compass,
   Maximize2,
   MessageCircle,
+  RotateCcw,
   Ruler,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   buildUnitWhatsAppUrl,
+  calculateLoanPrincipal,
   calculateMonthlyKpr,
   formatIdr,
   formatIdrFull,
   formatWhatsAppDisplay,
+  normalizeKprSettings,
 } from '../lib/formatters';
 import type {
   GalleryCategory,
   GalleryItem,
+  KprSettings,
   MarketingContact,
   Unit,
   UnitStatus,
@@ -33,6 +37,7 @@ interface GalleryAndUnitsSectionProps {
   galleryItems: GalleryItem[];
   marketingContacts: MarketingContact[];
   developerName: string;
+  kprSettings?: KprSettings;
   onLaunchTour: (unit: Unit, roomId?: string) => void;
   onScheduleUnit: (unitName: string) => void;
 }
@@ -57,17 +62,29 @@ export function GalleryAndUnitsSection({
   galleryItems,
   marketingContacts,
   developerName,
+  kprSettings,
   onLaunchTour,
   onScheduleUnit,
 }: GalleryAndUnitsSectionProps) {
+  const effectiveKpr = useMemo(() => normalizeKprSettings(kprSettings), [kprSettings]);
+
   const [statusFilter, setStatusFilter] = useState<'Semua' | UnitStatus>('Semua');
   const [clusterFilter, setClusterFilter] = useState<string>('Semua');
   const [selectedUnit, setSelectedUnit] = useState<Unit | null>(null);
   const [activeUnitPhotoIdx, setActiveUnitPhotoIdx] = useState<number>(0);
 
-  // KPR Simulator state inside detail modal
-  const [dpPercent, setDpPercent] = useState<number>(20);
-  const [tenorYears, setTenorYears] = useState<number>(15);
+  // KPR Simulator state inside detail modal (seeded & synced with admin settings)
+  const [dpPercent, setDpPercent] = useState<number>(() => effectiveKpr.defaultDpPercent);
+  const [tenorYears, setTenorYears] = useState<number>(() => effectiveKpr.defaultTenorYears);
+  const [interestRatePercent, setInterestRatePercent] = useState<number>(
+    () => effectiveKpr.annualInterestRatePercent,
+  );
+
+  useEffect(() => {
+    setDpPercent(effectiveKpr.defaultDpPercent);
+    setTenorYears(effectiveKpr.defaultTenorYears);
+    setInterestRatePercent(effectiveKpr.annualInterestRatePercent);
+  }, [effectiveKpr, selectedUnit?.id]);
 
   // Gallery state
   const [galleryCategory, setGalleryCategory] = useState<'Semua' | GalleryCategory>('Semua');
@@ -226,18 +243,31 @@ export function GalleryAndUnitsSection({
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
-                        <h3 className="font-display text-2xl md:text-3xl font-semibold text-[#1C1B18]">
-                          {unit.name}
-                        </h3>
-                        <span className="font-mono tabular-nums text-base md:text-lg font-medium text-[#9A6B3F] whitespace-nowrap">
-                          {formatIdr(unit.priceIdr)}
-                        </span>
-                      </div>
+                      {(() => {
+                        const trimmedDescription = unit.description?.trim();
+                        return (
+                          <>
+                            <div
+                              className={`flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 ${
+                                trimmedDescription ? 'mb-3' : 'mb-5'
+                              }`}
+                            >
+                              <h3 className="font-display text-2xl md:text-3xl font-semibold text-[#1C1B18]">
+                                {unit.name}
+                              </h3>
+                              <span className="font-mono tabular-nums text-base md:text-lg font-medium text-[#9A6B3F] whitespace-nowrap">
+                                {formatIdr(unit.priceIdr)}
+                              </span>
+                            </div>
 
-                      <p className="text-sm text-[#666159] leading-relaxed line-clamp-2 mb-5">
-                        {unit.description}
-                      </p>
+                            {trimmedDescription && (
+                              <p className="text-sm text-[#666159] leading-relaxed line-clamp-2 mb-5">
+                                {trimmedDescription}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
 
                       {/* Clean Tabular Spec Strip */}
                       <div className="grid grid-cols-4 gap-3 pt-4 border-t border-[#E3DDD3] text-xs">
@@ -484,9 +514,11 @@ export function GalleryAndUnitsSection({
                     </p>
                   </div>
 
-                  <p className="text-sm text-[#666159] leading-relaxed">
-                    {selectedUnit.description}
-                  </p>
+                  {selectedUnit.description?.trim() && (
+                    <p className="text-sm text-[#666159] leading-relaxed">
+                      {selectedUnit.description.trim()}
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
                     <div className="flex items-center gap-2.5">
@@ -545,11 +577,16 @@ export function GalleryAndUnitsSection({
                 {/* Interactive KPR Calculator */}
                 <div className="md:col-span-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-2xl p-5 flex flex-col justify-between space-y-5">
                   <div>
-                    <div className="flex items-center gap-2 mb-3">
-                      <Calculator className="w-4 h-4 text-[#9A6B3F]" />
-                      <h4 className="text-sm font-semibold text-[#1C1B18]">
-                        Simulasi Cicilan KPR
-                      </h4>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2">
+                        <Calculator className="w-4 h-4 text-[#9A6B3F]" />
+                        <h4 className="text-sm font-semibold text-[#1C1B18]">
+                          Simulasi Cicilan KPR
+                        </h4>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-[#666159]">
+                        Acuan {effectiveKpr.annualInterestRatePercent.toFixed(2).replace('.', ',')}% p.a.
+                      </span>
                     </div>
 
                     <div className="space-y-4">
@@ -562,13 +599,75 @@ export function GalleryAndUnitsSection({
                         </div>
                         <input
                           type="range"
-                          min={10}
-                          max={40}
-                          step={5}
+                          min={effectiveKpr.minDpPercent}
+                          max={effectiveKpr.maxDpPercent}
+                          step={
+                            effectiveKpr.minDpPercent % 5 === 0 &&
+                            effectiveKpr.maxDpPercent % 5 === 0
+                              ? 5
+                              : 1
+                          }
+                          disabled={effectiveKpr.minDpPercent >= effectiveKpr.maxDpPercent}
                           value={dpPercent}
                           onChange={(e) => setDpPercent(Number(e.target.value))}
-                          className="w-full accent-[#9A6B3F] cursor-pointer"
+                          className="w-full accent-[#9A6B3F] cursor-pointer disabled:opacity-60"
                         />
+                        <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#666159] mt-0.5">
+                          <span>Min {effectiveKpr.minDpPercent}%</span>
+                          <span>Maks {effectiveKpr.maxDpPercent}%</span>
+                        </div>
+                      </div>
+
+                      <div>
+                        {(() => {
+                          const rateMin = Math.min(2, effectiveKpr.annualInterestRatePercent);
+                          const rateMax = Math.max(15, effectiveKpr.annualInterestRatePercent);
+                          const isOfficialRate =
+                            Math.abs(interestRatePercent - effectiveKpr.annualInterestRatePercent) <
+                            0.005;
+                          return (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
+                                <span className="text-[#666159]">Suku Bunga (% p.a.)</span>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                                    {interestRatePercent.toFixed(2).replace('.', ',')}% p.a.
+                                  </span>
+                                  {!isOfficialRate && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInterestRatePercent(
+                                          effectiveKpr.annualInterestRatePercent,
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9A6B3F] hover:text-[#7D5530] underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Reset</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={rateMin}
+                                max={rateMax}
+                                step={0.1}
+                                value={interestRatePercent}
+                                onChange={(e) => setInterestRatePercent(Number(e.target.value))}
+                                className="w-full accent-[#9A6B3F] cursor-pointer"
+                              />
+                              <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#666159] mt-0.5">
+                                <span>{rateMin.toFixed(1).replace('.', ',')}%</span>
+                                <span>
+                                  {isOfficialRate ? 'Menggunakan suku bunga resmi' : 'Simulasi kustom'}
+                                </span>
+                                <span>{rateMax.toFixed(1).replace('.', ',')}%</span>
+                              </div>
+                            </>
+                          );
+                        })()}
                       </div>
 
                       <div>
@@ -576,15 +675,15 @@ export function GalleryAndUnitsSection({
                           Jangka Waktu (Tenor)
                         </span>
                         <div className="grid grid-cols-3 gap-2">
-                          {[10, 15, 20].map((yr) => (
+                          {effectiveKpr.tenorOptionsYears.map((yr) => (
                             <button
                               key={yr}
                               type="button"
                               onClick={() => setTenorYears(yr)}
-                              className={`py-2 text-xs font-mono font-medium rounded-lg border cursor-pointer ${
+                              className={`py-2 text-xs font-mono tabular-nums font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
                                 tenorYears === yr
                                   ? 'bg-[#1C1B18] text-white border-[#1C1B18]'
-                                  : 'bg-[#FAF8F4] text-[#1C1B18] border-[#E3DDD3]'
+                                  : 'bg-[#FAF8F4] text-[#1C1B18] border-[#E3DDD3] hover:border-[#9A6B3F]'
                               }`}
                             >
                               {yr} Tahun
@@ -593,15 +692,34 @@ export function GalleryAndUnitsSection({
                         </div>
                       </div>
 
-                      <div className="pt-4 border-t border-[#E3DDD3]">
-                        <span className="block text-xs text-[#666159]">
-                          Estimasi Angsuran / Bulan (Bunga 6,5% p.a.)
-                        </span>
-                        <span className="font-mono text-2xl font-semibold text-[#9A6B3F] mt-1 block">
-                          {formatIdrFull(
-                            calculateMonthlyKpr(selectedUnit.priceIdr, dpPercent, 6.5, tenorYears),
-                          )}
-                        </span>
+                      <div className="pt-4 border-t border-[#E3DDD3] space-y-2">
+                        <div className="flex items-baseline justify-between gap-2 text-xs">
+                          <span className="text-[#666159]">Pokok Pinjaman</span>
+                          <span className="font-mono tabular-nums font-semibold text-[#1C1B18]">
+                            {formatIdrFull(calculateLoanPrincipal(selectedUnit.priceIdr, dpPercent))}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-xs text-[#666159]">
+                            Estimasi Angsuran / Bulan ({interestRatePercent.toFixed(2).replace('.', ',')}%
+                            p.a. · {tenorYears} thn)
+                          </span>
+                          <span className="font-mono tabular-nums text-2xl font-semibold text-[#9A6B3F] mt-1 block">
+                            {formatIdrFull(
+                              calculateMonthlyKpr(
+                                selectedUnit.priceIdr,
+                                dpPercent,
+                                interestRatePercent,
+                                tenorYears,
+                              ),
+                            )}
+                          </span>
+                        </div>
+                        {effectiveKpr.rateNote && (
+                          <p className="text-[11px] text-[#666159] leading-relaxed">
+                            {effectiveKpr.rateNote}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>

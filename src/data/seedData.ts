@@ -152,6 +152,15 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   unitsDeliveredLabel: '340+ Unit',
   masterplanAreaLabel: '24 Hektar',
   greenSpaceLabel: '42% Area Hijau',
+  kprSettings: {
+    annualInterestRatePercent: 6.5,
+    minDpPercent: 10,
+    defaultDpPercent: 20,
+    maxDpPercent: 40,
+    tenorOptionsYears: [10, 15, 20],
+    defaultTenorYears: 15,
+    rateNote: 'Suku bunga acuan KPR bank rekanan',
+  },
 };
 
 export const DEFAULT_UNITS: Unit[] = [

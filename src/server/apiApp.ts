@@ -10,6 +10,7 @@ import {
   DEFAULT_SITE_SETTINGS,
   DEFAULT_UNITS,
 } from '../data/seedData.ts';
+import { normalizeKprSettings } from '../lib/formatters.ts';
 import {
   connectDatabase,
   getDatabaseStatusReason,
@@ -17,6 +18,7 @@ import {
   isDatabaseReady,
   markDatabaseUnavailable,
 } from '../lib/prisma.ts';
+import type { KprSettings } from '../types.ts';
 
 function resolveSessionSecret(): string {
   const explicitSecret = process.env.SESSION_SECRET?.trim();
@@ -166,7 +168,7 @@ export async function seedDatabaseIfNeeded(): Promise<number> {
             status: u.status,
             heroImage: u.heroImage,
             galleryImages: u.galleryImages,
-            description: u.description,
+            description: (u.description || '').trim(),
             highlights: u.highlights,
             virtualTourRooms: u.virtualTourRooms as unknown as object,
             featured: u.featured,
@@ -273,6 +275,7 @@ export async function seedDatabaseIfNeeded(): Promise<number> {
           officeAddress: DEFAULT_SITE_SETTINGS.officeAddress,
           whatsappNumber: DEFAULT_SITE_SETTINGS.whatsappNumber,
           marketingContacts: (DEFAULT_SITE_SETTINGS.marketingContacts ?? []) as unknown as object,
+          kprSettings: normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings) as unknown as object,
           contactEmail: DEFAULT_SITE_SETTINGS.contactEmail,
           operatingHours: DEFAULT_SITE_SETTINGS.operatingHours,
           mapsExternalUrl: DEFAULT_SITE_SETTINGS.mapsExternalUrl,
@@ -663,7 +666,7 @@ export function createApiApp(): Express {
         status: String(d.status || 'Tersedia'),
         heroImage: String(d.heroImage || ''),
         galleryImages: Array.isArray(d.galleryImages) ? d.galleryImages.map(String) : [],
-        description: String(d.description || ''),
+        description: String(d.description || '').trim(),
         highlights: Array.isArray(d.highlights) ? d.highlights.map(String) : [],
         virtualTourRooms: (d.virtualTourRooms ?? []) as unknown as object,
         featured: Boolean(d.featured),
@@ -935,12 +938,22 @@ export function createApiApp(): Express {
     if (prisma && isDatabaseReady()) {
       try {
         const settings = await prisma.siteSettings.findUnique({ where: { id: 'siteConfig' } });
-        if (settings) return res.json(settings);
+        if (settings) {
+          return res.json({
+            ...settings,
+            kprSettings: normalizeKprSettings(
+              settings.kprSettings as Partial<KprSettings> | null | undefined,
+            ),
+          });
+        }
       } catch (err) {
         handleDbReadError('GET /api/settings', err);
       }
     }
-    return res.json(DEFAULT_SITE_SETTINGS);
+    return res.json({
+      ...DEFAULT_SITE_SETTINGS,
+      kprSettings: normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings),
+    });
   });
 
   app.post('/api/settings', requireAuth(['admin']), async (req: Request, res: Response) => {
@@ -950,6 +963,9 @@ export function createApiApp(): Express {
         return res.status(503).json({ error: 'Database NeonDB belum terhubung.' });
       }
       const d = req.body ?? {};
+      const normalizedKpr = normalizeKprSettings(
+        d.kprSettings as Partial<KprSettings> | null | undefined,
+      );
       const payload = {
         developerName: String(d.developerName || DEFAULT_SITE_SETTINGS.developerName),
         logoUrl: d.logoUrl ? String(d.logoUrl) : null,
@@ -959,6 +975,7 @@ export function createApiApp(): Express {
         officeAddress: String(d.officeAddress || DEFAULT_SITE_SETTINGS.officeAddress),
         whatsappNumber: String(d.whatsappNumber || DEFAULT_SITE_SETTINGS.whatsappNumber),
         marketingContacts: (d.marketingContacts ?? []) as unknown as object,
+        kprSettings: normalizedKpr as unknown as object,
         contactEmail: String(d.contactEmail || DEFAULT_SITE_SETTINGS.contactEmail),
         operatingHours: String(d.operatingHours || DEFAULT_SITE_SETTINGS.operatingHours),
         mapsExternalUrl: String(d.mapsExternalUrl || DEFAULT_SITE_SETTINGS.mapsExternalUrl),
@@ -971,7 +988,12 @@ export function createApiApp(): Express {
         update: payload,
         create: { id: 'siteConfig', ...payload },
       });
-      return res.json(settings);
+      return res.json({
+        ...settings,
+        kprSettings: normalizeKprSettings(
+          settings.kprSettings as Partial<KprSettings> | null | undefined,
+        ),
+      });
     } catch (err) {
       console.error('Error saving settings:', err);
       return res.status(500).json({ error: 'Gagal menyimpan pengaturan.' });
