@@ -129,9 +129,14 @@ export function VirtualTour360Viewer({
   useEffect(() => {
     if (initialRoomId && rooms.some((r) => r.roomId === initialRoomId)) {
       setActiveRoomId(initialRoomId);
-    } else if (rooms[0]) {
-      setActiveRoomId(rooms[0].roomId);
+      return;
     }
+    setActiveRoomId((prev) => {
+      if (prev && rooms.some((r) => r.roomId === prev)) {
+        return prev;
+      }
+      return rooms[0]?.roomId || '';
+    });
   }, [unit.id, initialRoomId, rooms]);
 
   // Initialize Three.js Spherical Panorama Engine once

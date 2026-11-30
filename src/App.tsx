@@ -1,4 +1,4 @@
-import { ArrowRight, Compass, MessageCircle } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Compass, MessageCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { AdminPanel } from './components/AdminPanel';
 import { BlogSection } from './components/BlogSection';
@@ -20,8 +20,10 @@ import {
   IMG_HERO,
 } from './data/seedData';
 import {
+  clearAuthExpiredFlag,
   logoutUser,
   restoreSession,
+  retrySyncConnection,
   subscribeAllUserProfiles,
   subscribeArticles,
   subscribeFaqs,
@@ -29,7 +31,9 @@ import {
   subscribeInquiries,
   subscribeMapPoints,
   subscribeSiteSettings,
+  subscribeSyncStatus,
   subscribeUnits,
+  type SyncStatus,
 } from './lib/apiService';
 import { normalizeKprSettings } from './lib/formatters';
 import type {
@@ -58,6 +62,17 @@ function MainApplication() {
   // Auth & Role State (restored via HttpOnly signed cookie on reload)
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+
+  // Database Sync Health State
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({
+    state: 'idle',
+    source: 'unknown',
+    message: null,
+    lastCheckedAt: null,
+    authExpired: false,
+  });
+  const [isRetryingSync, setIsRetryingSync] = useState(false);
 
   // Database Collections State (null = loading initial fetch; [] = intentionally emptied in DB)
   const [fsUnits, setFsUnits] = useState<Unit[] | null>(null);
@@ -91,6 +106,24 @@ function MainApplication() {
     };
   }, []);
 
+  // Subscribe to global database sync status
+  useEffect(() => {
+    return subscribeSyncStatus(setSyncStatus);
+  }, []);
+
+  // Automatically clear stale client session if protected API poll reports 401
+  useEffect(() => {
+    if (syncStatus.authExpired && userProfile) {
+      setUserProfile(null);
+      setInquiries([]);
+      setAllUsers([]);
+      setSessionExpiredNotice(
+        'Sesi login Anda telah berakhir atau dicabut. Silakan masuk kembali.',
+      );
+      void logoutUser();
+    }
+  }, [syncStatus.authExpired, userProfile]);
+
   // Restore signed HttpOnly cookie session on browser refresh
   useEffect(() => {
     let mounted = true;
@@ -98,6 +131,7 @@ function MainApplication() {
       .then((profile) => {
         if (mounted && profile) {
           setUserProfile(profile);
+          setSessionExpiredNotice(null);
         }
       })
       .finally(() => {
@@ -110,7 +144,7 @@ function MainApplication() {
     };
   }, []);
 
-  const isBootstrapAdminVerified = useMemo(() => {
+  const isAdminVerified = useMemo(() => {
     return Boolean(userProfile && userProfile.status === 'aktif' && userProfile.role === 'admin');
   }, [userProfile]);
 
@@ -150,7 +184,7 @@ function MainApplication() {
 
   // Protected Admin-only list subscriptions (inquiries & full users directory)
   useEffect(() => {
-    if (!isBootstrapAdminVerified) {
+    if (!isAdminVerified) {
       setInquiries([]);
       setAllUsers([]);
       return;
@@ -161,7 +195,7 @@ function MainApplication() {
       unsubInquiries();
       unsubUsers();
     };
-  }, [isBootstrapAdminVerified]);
+  }, [isAdminVerified]);
 
   // Use DB data once loaded (preserving empty arrays if admin intentionally cleared a list)
   const units = useMemo(() => fsUnits ?? DEFAULT_UNITS, [fsUnits]);
@@ -189,7 +223,14 @@ function MainApplication() {
     };
   }, [fsSettings]);
 
-  const isFirestoreSeeded = fsSettings === null ? true : Boolean(fsSettings.initialSeedDone);
+  // Keep inline 360 tour tab selection synchronized if units are updated or deleted
+  useEffect(() => {
+    if (units.length > 0 && !units.some((u) => u.id === inlineTourUnitId)) {
+      setInlineTourUnitId(units[0].id);
+    }
+  }, [units, inlineTourUnitId]);
+
+  const isDatabaseSeeded = fsSettings === null ? true : Boolean(fsSettings.initialSeedDone);
 
   const activeModalTourUnit = useMemo(() => {
     if (!modalTourState) return null;
@@ -227,6 +268,17 @@ function MainApplication() {
     }
   };
 
+  const handleRetrySync = async () => {
+    setIsRetryingSync(true);
+    try {
+      await retrySyncConnection();
+    } finally {
+      setIsRetryingSync(false);
+    }
+  };
+
+  const hasSyncIssue = syncStatus.state === 'error' || syncStatus.state === 'degraded';
+
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1C1B18] flex flex-col">
       {activeView === 'public' && (
@@ -238,6 +290,32 @@ function MainApplication() {
         />
       )}
 
+      {activeView === 'public' && hasSyncIssue && (
+        <div
+          role="alert"
+          className="bg-[#FCECEB] border-b border-[#F2C6C2] text-[#B42318] px-5 md:px-8 py-2.5"
+        >
+          <div className="max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="font-medium">
+                {syncStatus.message ||
+                  'Koneksi ke database sedang bermasalah. Menampilkan data katalog sementara.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isRetryingSync}
+              onClick={handleRetrySync}
+              className="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{isRetryingSync ? 'Menghubungkan...' : 'Coba Muat Ulang'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeView === 'admin' ? (
         <AdminPanel
           user={userProfile}
@@ -245,7 +323,11 @@ function MainApplication() {
           userProfile={userProfile}
           allUsers={allUsers}
           effectiveRole={effectiveRole}
-          isFirestoreSeeded={isFirestoreSeeded}
+          isDatabaseSeeded={isDatabaseSeeded}
+          syncStatus={syncStatus}
+          isRetryingSync={isRetryingSync}
+          onRetrySync={handleRetrySync}
+          sessionExpiredNotice={sessionExpiredNotice}
           units={units}
           galleryItems={galleryItems}
           articles={articles}
@@ -255,10 +337,13 @@ function MainApplication() {
           settings={settings}
           onExitAdmin={exitAdminToPublic}
           onProfileSynced={(profile) => {
+            clearAuthExpiredFlag();
+            setSessionExpiredNotice(null);
             setUserProfile(profile);
           }}
           onLogout={() => {
             void logoutUser();
+            setSessionExpiredNotice(null);
             setUserProfile(null);
             setInquiries([]);
             setAllUsers([]);

@@ -18,7 +18,12 @@ const BLOG_CATEGORIES: Array<'Semua' | ArticleCategory> = [
 export function BlogSection({ articles }: BlogSectionProps) {
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | ArticleCategory>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [activeArticle, setActiveArticle] = useState<Article | null>(null);
+  const [activeArticleId, setActiveArticleId] = useState<string | null>(null);
+
+  const activeArticle = useMemo(() => {
+    if (!activeArticleId) return null;
+    return articles.find((a) => a.id === activeArticleId && a.published) ?? null;
+  }, [articles, activeArticleId]);
 
   const publishedArticles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -35,7 +40,7 @@ export function BlogSection({ articles }: BlogSectionProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveArticle(null);
+      if (e.key === 'Escape') setActiveArticleId(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -104,7 +109,7 @@ export function BlogSection({ articles }: BlogSectionProps) {
             {/* Featured Lead Article */}
             {leadArticle && (
               <article
-                onClick={() => setActiveArticle(leadArticle)}
+                onClick={() => setActiveArticleId(leadArticle.id)}
                 className="grid grid-cols-1 lg:grid-cols-12 gap-6 bg-[#F2EFE9]/70 border border-[#E3DDD3] rounded-2xl overflow-hidden cursor-pointer group hover:border-[#C7BCAA] transition-colors items-stretch"
               >
                 <div className="lg:col-span-6 aspect-[4/3] lg:aspect-auto lg:min-h-[340px] bg-[#EFECE6] overflow-hidden">
@@ -146,7 +151,7 @@ export function BlogSection({ articles }: BlogSectionProps) {
                 {secondaryArticles.map((article) => (
                   <article
                     key={article.id}
-                    onClick={() => setActiveArticle(article)}
+                    onClick={() => setActiveArticleId(article.id)}
                     className="bg-[#FAF8F4] border border-[#E3DDD3] rounded-2xl overflow-hidden flex flex-col justify-between cursor-pointer group hover:border-[#C7BCAA] transition-colors"
                   >
                     <div>
@@ -192,7 +197,7 @@ export function BlogSection({ articles }: BlogSectionProps) {
           aria-modal="true"
           aria-label={activeArticle.title}
           className="fixed inset-0 z-50 bg-[#1C1B18]/75 flex items-center justify-center p-4 md:p-6 overflow-y-auto"
-          onClick={() => setActiveArticle(null)}
+          onClick={() => setActiveArticleId(null)}
         >
           <article
             onClick={(e) => e.stopPropagation()}
@@ -207,7 +212,7 @@ export function BlogSection({ articles }: BlogSectionProps) {
               <button
                 type="button"
                 aria-label="Tutup artikel"
-                onClick={() => setActiveArticle(null)}
+                onClick={() => setActiveArticleId(null)}
                 className="w-9 h-9 rounded-lg border border-[#E3DDD3] flex items-center justify-center text-[#1C1B18] hover:bg-[#F2EFE9] cursor-pointer"
               >
                 <X className="w-4 h-4" />

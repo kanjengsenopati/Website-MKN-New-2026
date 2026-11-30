@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Building2,
@@ -17,6 +18,7 @@ import {
   Menu,
   MessageCircle,
   Plus,
+  RefreshCw,
   Settings,
   Trash2,
   Users,
@@ -30,8 +32,9 @@ import {
   IMG_PANO_LIVING,
   IMG_UNIT_ARSA,
 } from '../data/seedData';
+import { useProtectedEditor } from '../hooks/useProtectedEditor';
 import {
-  applySalatigaBrandSyncToFirestore,
+  applySalatigaBrandSync,
   deleteArticle,
   deleteFaq,
   deleteGalleryItem,
@@ -46,6 +49,7 @@ import {
   saveUnit,
   seedInitialDatabase,
   updateInquiryStatus,
+  type SyncStatus,
 } from '../lib/apiService';
 import {
   calculateLoanPrincipal,
@@ -67,8 +71,6 @@ import {
   MAX_FIRESTORE_DOC_BYTES,
 } from '../lib/imageUpload';
 import {
-  BOOTSTRAP_ADMIN_EMAILS,
-  isBootstrapAdminEmail,
   MAX_MARKETING_CONTACTS,
   type Article,
   type ArticleCategory,
@@ -85,6 +87,7 @@ import {
   type MapPoint,
   type MarketingContact,
   type SiteSettings,
+  type TourHotspot,
   type Unit,
   type UnitStatus,
   type UserProfile,
@@ -101,7 +104,11 @@ interface AdminPanelProps {
   userProfile: UserProfile | null;
   allUsers: UserProfile[];
   effectiveRole: 'admin' | 'staf' | null;
-  isFirestoreSeeded: boolean;
+  isDatabaseSeeded: boolean;
+  syncStatus: SyncStatus;
+  isRetryingSync: boolean;
+  onRetrySync: () => void;
+  sessionExpiredNotice?: string | null;
   units: Unit[];
   galleryItems: GalleryItem[];
   articles: Article[];
@@ -166,12 +173,67 @@ function serializeSettingsDraft(s: SiteSettings): string {
 function cloneUnitForEdit(u: Unit): Unit {
   return {
     ...u,
-    galleryImages: [...u.galleryImages],
-    highlights: [...u.highlights],
-    virtualTourRooms: u.virtualTourRooms.map((r) => ({
+    description: u.description ?? '',
+    galleryImages: [...(u.galleryImages ?? [])],
+    highlights: [...(u.highlights ?? [])],
+    virtualTourRooms: (u.virtualTourRooms ?? []).map((r) => ({
       ...r,
-      hotspots: r.hotspots.map((h) => ({ ...h })),
+      hotspots: (r.hotspots ?? []).map((h) => ({ ...h })),
     })),
+  };
+}
+
+function normalizeGalleryForEdit(g: GalleryItem): GalleryItem {
+  return {
+    id: g.id,
+    title: g.title,
+    category: g.category,
+    imageUrl: g.imageUrl,
+    caption: g.caption,
+    unitRefId: g.unitRefId ?? '',
+    order: g.order,
+  };
+}
+
+function normalizeArticleForEdit(a: Article): Article {
+  return {
+    id: a.id,
+    title: a.title,
+    category: a.category,
+    excerpt: a.excerpt,
+    content: a.content,
+    coverImage: a.coverImage,
+    authorName: a.authorName,
+    readTimeMinutes: a.readTimeMinutes,
+    published: Boolean(a.published),
+    publishedAt: a.publishedAt,
+  };
+}
+
+function normalizeFaqForEdit(f: FaqItem): FaqItem {
+  return {
+    id: f.id,
+    question: f.question,
+    answer: f.answer,
+    category: f.category,
+    ctaType: f.ctaType,
+    ctaLabel: f.ctaLabel ?? '',
+    order: f.order,
+    published: Boolean(f.published),
+  };
+}
+
+function normalizeMapPointForEdit(m: MapPoint): MapPoint {
+  return {
+    id: m.id,
+    name: m.name,
+    category: m.category,
+    mapLayer: m.mapLayer,
+    xPercent: m.xPercent,
+    yPercent: m.yPercent,
+    distanceLabel: m.distanceLabel,
+    travelMinutes: m.travelMinutes,
+    description: m.description,
   };
 }
 
@@ -181,7 +243,11 @@ export function AdminPanel({
   userProfile,
   allUsers,
   effectiveRole,
-  isFirestoreSeeded,
+  isDatabaseSeeded,
+  syncStatus,
+  isRetryingSync,
+  onRetrySync,
+  sessionExpiredNotice,
   units,
   galleryItems,
   articles,
@@ -208,25 +274,46 @@ export function AdminPanel({
   // Inquiries filter
   const [inquiryFilter, setInquiryFilter] = useState<'Semua' | InquiryStatus>('Semua');
 
-  // Unit Editor State
-  const [editingUnit, setEditingUnit] = useState<Unit | null>(null);
-  const [isNewUnit, setIsNewUnit] = useState(false);
+  // Protected CRUD Editors (immune to background polling overwrites while dirty)
+  const unitEditor = useProtectedEditor({
+    collection: units,
+    normalize: cloneUnitForEdit,
+  });
+  const editingUnit = unitEditor.draft;
+  const setEditingUnit = unitEditor.setDraft;
+  const isNewUnit = unitEditor.isNew;
 
-  // Gallery Editor State
-  const [editingGallery, setEditingGallery] = useState<GalleryItem | null>(null);
-  const [isNewGallery, setIsNewGallery] = useState(false);
+  const galleryEditor = useProtectedEditor({
+    collection: galleryItems,
+    normalize: normalizeGalleryForEdit,
+  });
+  const editingGallery = galleryEditor.draft;
+  const setEditingGallery = galleryEditor.setDraft;
+  const isNewGallery = galleryEditor.isNew;
 
-  // Article Editor State
-  const [editingArticle, setEditingArticle] = useState<Article | null>(null);
-  const [isNewArticle, setIsNewArticle] = useState(false);
+  const articleEditor = useProtectedEditor({
+    collection: articles,
+    normalize: normalizeArticleForEdit,
+  });
+  const editingArticle = articleEditor.draft;
+  const setEditingArticle = articleEditor.setDraft;
+  const isNewArticle = articleEditor.isNew;
 
-  // FAQ Editor State
-  const [editingFaq, setEditingFaq] = useState<FaqItem | null>(null);
-  const [isNewFaq, setIsNewFaq] = useState(false);
+  const faqEditor = useProtectedEditor({
+    collection: faqs,
+    normalize: normalizeFaqForEdit,
+  });
+  const editingFaq = faqEditor.draft;
+  const setEditingFaq = faqEditor.setDraft;
+  const isNewFaq = faqEditor.isNew;
 
-  // Map Point Editor State
-  const [editingMapPoint, setEditingMapPoint] = useState<MapPoint | null>(null);
-  const [isNewMapPoint, setIsNewMapPoint] = useState(false);
+  const mapPointEditor = useProtectedEditor({
+    collection: mapPoints,
+    normalize: normalizeMapPointForEdit,
+  });
+  const editingMapPoint = mapPointEditor.draft;
+  const setEditingMapPoint = mapPointEditor.setDraft;
+  const isNewMapPoint = mapPointEditor.isNew;
 
   // Site Settings Form State (protected from background polling while dirty)
   const normalizedIncomingSettings = useMemo(
@@ -327,12 +414,9 @@ export function AdminPanel({
   };
 
   const isAdminRole = effectiveRole === 'admin';
-  const isBootstrapAdmin = Boolean(
-    user && isBootstrapAdminEmail(user.email) && user.status === 'aktif',
-  );
 
   useEffect(() => {
-    if (!isAdminRole && (activeTab === 'users' || activeTab === 'settings')) {
+    if (!isAdminRole && (activeTab === 'inquiries' || activeTab === 'users' || activeTab === 'settings')) {
       setActiveTab('overview');
     }
   }, [isAdminRole, activeTab]);
@@ -349,8 +433,8 @@ export function AdminPanel({
       notify(
         'ok',
         seededCount > 0
-          ? `Berhasil menyinkronkan ${seededCount} data awal ke Firestore.`
-          : 'Data awal sudah tersedia di Firestore.',
+          ? `Berhasil menyinkronkan ${seededCount} data awal ke NeonDB.`
+          : 'Data awal sudah tersedia di NeonDB.',
       );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Gagal mengisi data awal.');
@@ -391,8 +475,7 @@ export function AdminPanel({
 
   const openNewUnitEditor = () => {
     setActiveTab('units');
-    setIsNewUnit(true);
-    setEditingUnit({
+    unitEditor.openNew({
       id: slugifyId('unit', 'hunian-baru'),
       name: '',
       cluster: 'Klaster Arsa',
@@ -424,8 +507,7 @@ export function AdminPanel({
 
   const openNewGalleryEditor = () => {
     setActiveTab('gallery');
-    setIsNewGallery(true);
-    setEditingGallery({
+    galleryEditor.openNew({
       id: slugifyId('gal', 'foto'),
       title: '',
       category: 'Eksterior',
@@ -437,8 +519,7 @@ export function AdminPanel({
 
   const openNewArticleEditor = () => {
     setActiveTab('articles');
-    setIsNewArticle(true);
-    setEditingArticle({
+    articleEditor.openNew({
       id: slugifyId('art', 'berita'),
       title: '',
       category: 'Pembaruan Proyek',
@@ -468,6 +549,9 @@ export function AdminPanel({
         user={user}
         userProfile={userProfile}
         isAuthorizedStaffOrAdmin={false}
+        syncStatus={syncStatus}
+        sessionExpiredNotice={sessionExpiredNotice}
+        onRetrySync={onRetrySync}
         onExitAdmin={onExitAdmin}
         onProfileSynced={onProfileSynced}
         onLogout={onLogout}
@@ -488,7 +572,7 @@ export function AdminPanel({
       groupLabel: 'Utama',
       items: [
         { id: 'overview', icon: LayoutDashboard, label: 'Ringkasan' },
-        ...(isBootstrapAdmin
+        ...(isAdminRole
           ? [
               {
                 id: 'inquiries' as const,
@@ -704,7 +788,7 @@ export function AdminPanel({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {!isFirestoreSeeded && (
+            {!isDatabaseSeeded && (
               <button
                 type="button"
                 disabled={isBusy}
@@ -746,6 +830,33 @@ export function AdminPanel({
             </div>
           </div>
 
+          {(syncStatus.state === 'error' || syncStatus.state === 'degraded') && (
+            <div
+              role="alert"
+              className="mb-6 p-4 rounded-xl border bg-[#FCECEB] border-[#F2C6C2] text-[#B42318] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Sinkronisasi Database NeonDB Bermasalah</p>
+                  <p className="mt-0.5">
+                    {syncStatus.message ||
+                      'Koneksi ke database terputus. Perubahan data mungkin gagal disimpan sampai koneksi pulih.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isRetryingSync}
+                onClick={onRetrySync}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isRetryingSync ? 'Menghubungkan...' : 'Coba Sinkronkan Ulang'}</span>
+              </button>
+            </div>
+          )}
+
           {statusNotice && (
             <div
               className={`mb-6 p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
@@ -775,7 +886,7 @@ export function AdminPanel({
                   </span>
                 </div>
 
-                {isBootstrapAdmin ? (
+                {isAdminRole ? (
                   <div className="p-5 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
                     <span className="block text-xs text-[#666159]">Prospek Kunjungan</span>
                     <span className="font-mono tabular-nums text-2xl font-semibold text-[#1C1B18] mt-1.5 block">
@@ -846,7 +957,7 @@ export function AdminPanel({
                     <ImageIcon className="w-4 h-4 text-[#9A6B3F]" />
                     <span>Tambah Foto Galeri</span>
                   </button>
-                  {isBootstrapAdmin && (
+                  {isAdminRole && (
                     <button
                       type="button"
                       onClick={() => setActiveTab('inquiries')}
@@ -876,26 +987,26 @@ export function AdminPanel({
                   <div className="px-5 py-4 border-b border-[#E3DDD3] flex items-center justify-between gap-4">
                     <div>
                       <h2 className="font-display text-xl font-semibold text-[#1C1B18]">
-                        {isBootstrapAdmin
+                        {isAdminRole
                           ? 'Prospek Kunjungan Terbaru'
                           : 'Ringkasan Ketersediaan Unit'}
                       </h2>
                       <p className="text-xs text-[#666159] mt-0.5">
-                        {isBootstrapAdmin
+                        {isAdminRole
                           ? 'Permintaan survei dan konsultasi terbaru dari situs publik.'
                           : 'Daftar harga resmi dan jumlah ruang tur virtual per unit.'}
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActiveTab(isBootstrapAdmin ? 'inquiries' : 'units')}
+                      onClick={() => setActiveTab(isAdminRole ? 'inquiries' : 'units')}
                       className="text-xs font-semibold text-[#9A6B3F] hover:text-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Lihat Semua
                     </button>
                   </div>
 
-                  {isBootstrapAdmin ? (
+                  {isAdminRole ? (
                     inquiries.length === 0 ? (
                       <div className="p-8 text-center">
                         <p className="text-sm font-medium text-[#1C1B18]">
@@ -976,8 +1087,7 @@ export function AdminPanel({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setIsNewUnit(false);
-                                    setEditingUnit(cloneUnitForEdit(u));
+                                    unitEditor.openEdit(u);
                                     setActiveTab('units');
                                   }}
                                   className="px-2.5 py-1 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
@@ -1235,12 +1345,44 @@ export function AdminPanel({
                   </h2>
                   <button
                     type="button"
-                    onClick={() => setEditingUnit(null)}
+                    onClick={() => unitEditor.close()}
                     className="text-xs font-medium text-[#666159] hover:text-[#1C1B18] cursor-pointer"
                   >
                     Batal
                   </button>
                 </div>
+
+                {unitEditor.hasRemoteUpdate && (
+                  <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6B4A12]">
+                    <span>
+                      Data unit ini telah diperbarui di server saat Anda mengedit. Simpan untuk
+                      menimpa atau muat versi terbaru.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => unitEditor.acceptRemoteUpdate()}
+                      className="px-3 py-1.5 bg-white border border-[#D8B474] rounded-lg font-semibold text-[#1C1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Muat Data Terbaru
+                    </button>
+                  </div>
+                )}
+
+                {unitEditor.wasDeletedRemotely && (
+                  <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#B42318]">
+                    <span>
+                      Unit ini telah dihapus dari database di sesi lain. Anda dapat menyimpannya
+                      kembali sebagai unit baru atau menutup editor.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => unitEditor.switchToCreateCopy()}
+                      className="px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Simpan sebagai Unit Baru
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
@@ -1290,17 +1432,19 @@ export function AdminPanel({
                     <label className="block text-xs font-medium mb-1">Luas Tanah (m²)</label>
                     <input
                       type="number"
+                      min={0}
                       value={editingUnit.landAreaSqm}
                       onChange={(e) =>
                         setEditingUnit({ ...editingUnit, landAreaSqm: Number(e.target.value) })
                       }
-                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#E3DDD3] rounded-lg"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">Luas Bangunan (m²)</label>
                     <input
                       type="number"
+                      min={0}
                       value={editingUnit.buildingAreaSqm}
                       onChange={(e) =>
                         setEditingUnit({
@@ -1308,29 +1452,44 @@ export function AdminPanel({
                           buildingAreaSqm: Number(e.target.value),
                         })
                       }
-                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#E3DDD3] rounded-lg"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">Kamar Tidur</label>
                     <input
                       type="number"
+                      min={0}
                       value={editingUnit.bedrooms}
                       onChange={(e) =>
                         setEditingUnit({ ...editingUnit, bedrooms: Number(e.target.value) })
                       }
-                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#E3DDD3] rounded-lg"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">Kamar Mandi</label>
                     <input
                       type="number"
+                      min={0}
                       value={editingUnit.bathrooms}
                       onChange={(e) =>
                         setEditingUnit({ ...editingUnit, bathrooms: Number(e.target.value) })
                       }
-                      className="w-full px-3 py-2 text-sm font-mono border border-[#E3DDD3] rounded-lg"
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#E3DDD3] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Kapasitas Carport (Mobil)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={editingUnit.carports}
+                      onChange={(e) =>
+                        setEditingUnit({ ...editingUnit, carports: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#E3DDD3] rounded-lg"
                     />
                   </div>
                   <div>
@@ -1347,6 +1506,19 @@ export function AdminPanel({
                       <option value="Terjual">Terjual</option>
                     </select>
                   </div>
+                  <div className="md:col-span-2 flex items-end pb-1">
+                    <label className="inline-flex items-center gap-2.5 px-3.5 py-2 bg-[#FAF8F4] border border-[#E3DDD3] rounded-lg text-xs font-medium text-[#1C1B18] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingUnit.featured)}
+                        onChange={(e) =>
+                          setEditingUnit({ ...editingUnit, featured: e.target.checked })
+                        }
+                        className="accent-[#9A6B3F] w-4 h-4 rounded"
+                      />
+                      <span>Tampilkan sebagai Unit Unggulan di halaman utama</span>
+                    </label>
+                  </div>
                 </div>
 
                 <AdminImageField
@@ -1354,7 +1526,7 @@ export function AdminPanel({
                   value={editingUnit.heroImage}
                   onChange={(nextUrl) => setEditingUnit({ ...editingUnit, heroImage: nextUrl })}
                   fallbackUrl={IMG_UNIT_ARSA}
-                  helperText="Otomatis dioptimalkan ke WebP/JPEG ringan sebelum disimpan ke Firestore."
+                  helperText="Otomatis dioptimalkan ke WebP/JPEG ringan sebelum disimpan ke NeonDB."
                   onProcessingChange={handleImageProcessing}
                   onFeedback={notify}
                 />
@@ -1443,6 +1615,101 @@ export function AdminPanel({
                   />
                 </div>
 
+                {/* Unit Highlights / Technical Specifications Editor */}
+                <div className="pt-4 border-t border-[#E3DDD3] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#1C1B18]">
+                        Keunggulan & Spesifikasi Teknis ({editingUnit.highlights.length})
+                      </h3>
+                      <p className="text-[11px] text-[#666159]">
+                        Tampil sebagai daftar poin bernomor pada modal detail unit publik.
+                      </p>
+                    </div>
+                    {editingUnit.highlights.length < 24 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingUnit({
+                            ...editingUnit,
+                            highlights: [...editingUnit.highlights, ''],
+                          })
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold bg-[#F2EFE9] border border-[#E3DDD3] rounded-lg hover:bg-[#EAE4D8] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        + Tambah Keunggulan
+                      </button>
+                    )}
+                  </div>
+
+                  {editingUnit.highlights.length === 0 ? (
+                    <p className="text-xs text-[#666159] italic">
+                      Belum ada poin keunggulan ditambahkan. Bagian ini akan disembunyikan otomatis
+                      di halaman publik jika kosong.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {editingUnit.highlights.map((hl, hIdx) => (
+                        <div key={`hl-${hIdx}`} className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-xs text-[#9A6B3F] w-6 shrink-0">
+                            {String(hIdx + 1).padStart(2, '0')}.
+                          </span>
+                          <input
+                            type="text"
+                            value={hl}
+                            placeholder="Contoh: Sertifikat Hak Milik (SHM) terpecah per kavling"
+                            onChange={(e) => {
+                              const next = [...editingUnit.highlights];
+                              next[hIdx] = e.target.value;
+                              setEditingUnit({ ...editingUnit, highlights: next });
+                            }}
+                            className="flex-1 px-3 py-1.5 text-xs border border-[#E3DDD3] rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            disabled={hIdx === 0}
+                            aria-label={`Naikkan keunggulan ${hIdx + 1}`}
+                            onClick={() => {
+                              const next = [...editingUnit.highlights];
+                              const [moved] = next.splice(hIdx, 1);
+                              next.splice(hIdx - 1, 0, moved);
+                              setEditingUnit({ ...editingUnit, highlights: next });
+                            }}
+                            className="p-1.5 border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={hIdx === editingUnit.highlights.length - 1}
+                            aria-label={`Turunkan keunggulan ${hIdx + 1}`}
+                            onClick={() => {
+                              const next = [...editingUnit.highlights];
+                              const [moved] = next.splice(hIdx, 1);
+                              next.splice(hIdx + 1, 0, moved);
+                              setEditingUnit({ ...editingUnit, highlights: next });
+                            }}
+                            className="p-1.5 border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Hapus keunggulan ${hIdx + 1}`}
+                            onClick={() => {
+                              const next = editingUnit.highlights.filter((_, i) => i !== hIdx);
+                              setEditingUnit({ ...editingUnit, highlights: next });
+                            }}
+                            className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* 360 Virtual Tour Rooms Builder */}
                 <div className="pt-4 border-t border-[#E3DDD3] space-y-4">
                   <div className="flex items-center justify-between gap-3">
@@ -1475,91 +1742,253 @@ export function AdminPanel({
                   </div>
 
                   <div className="space-y-3">
-                    {editingUnit.virtualTourRooms.map((room, rIdx) => (
-                      <div
-                        key={room.roomId}
-                        className="p-4 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl space-y-3"
-                      >
-                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                          <div className="md:col-span-5">
-                            <label className="block text-[11px] text-[#666159] mb-1">
-                              Nama Ruangan
-                            </label>
-                            <input
-                              type="text"
-                              value={room.roomName}
-                              onChange={(e) => {
-                                const next = [...editingUnit.virtualTourRooms];
-                                next[rIdx] = { ...room, roomName: e.target.value };
-                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
-                              }}
-                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
-                            />
+                    {editingUnit.virtualTourRooms.map((room, rIdx) => {
+                      const otherRooms = editingUnit.virtualTourRooms.filter(
+                        (other) => other.roomId !== room.roomId,
+                      );
+                      return (
+                        <div
+                          key={room.roomId}
+                          className="p-4 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl space-y-3"
+                        >
+                          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                            <div className="md:col-span-5">
+                              <label className="block text-[11px] text-[#666159] mb-1">
+                                Nama Ruangan
+                              </label>
+                              <input
+                                type="text"
+                                value={room.roomName}
+                                onChange={(e) => {
+                                  const next = [...editingUnit.virtualTourRooms];
+                                  next[rIdx] = { ...room, roomName: e.target.value };
+                                  setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                              />
+                            </div>
+                            <div className="md:col-span-4">
+                              <label className="block text-[11px] text-[#666159] mb-1">
+                                Deskripsi Sudut Pandang
+                              </label>
+                              <input
+                                type="text"
+                                value={room.description}
+                                onChange={(e) => {
+                                  const next = [...editingUnit.virtualTourRooms];
+                                  next[rIdx] = { ...room, description: e.target.value };
+                                  setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
+                              />
+                            </div>
+                            <div className="md:col-span-2">
+                              <label className="block text-[11px] text-[#666159] mb-1">
+                                Arah Awal (°)
+                              </label>
+                              <input
+                                type="number"
+                                value={room.initialYawDeg}
+                                onChange={(e) => {
+                                  const next = [...editingUnit.virtualTourRooms];
+                                  next[rIdx] = { ...room, initialYawDeg: Number(e.target.value) };
+                                  setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
+                              />
+                            </div>
+                            <div className="md:col-span-1 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const removedId = room.roomId;
+                                  const next = editingUnit.virtualTourRooms
+                                    .filter((_, idx) => idx !== rIdx)
+                                    .map((r) => ({
+                                      ...r,
+                                      hotspots: r.hotspots.filter(
+                                        (h) => h.targetRoomId !== removedId,
+                                      ),
+                                    }));
+                                  setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                                }}
+                                aria-label="Hapus ruangan"
+                                className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
-                          <div className="md:col-span-4">
-                            <label className="block text-[11px] text-[#666159] mb-1">
-                              Deskripsi Sudut Pandang
-                            </label>
-                            <input
-                              type="text"
-                              value={room.description}
-                              onChange={(e) => {
-                                const next = [...editingUnit.virtualTourRooms];
-                                next[rIdx] = { ...room, description: e.target.value };
-                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
-                              }}
-                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E3DDD3] rounded-lg"
-                            />
-                          </div>
-                          <div className="md:col-span-2">
-                            <label className="block text-[11px] text-[#666159] mb-1">
-                              Arah Awal (°)
-                            </label>
-                            <input
-                              type="number"
-                              value={room.initialYawDeg}
-                              onChange={(e) => {
-                                const next = [...editingUnit.virtualTourRooms];
-                                next[rIdx] = { ...room, initialYawDeg: Number(e.target.value) };
-                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
-                              }}
-                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-[#E3DDD3] rounded-lg"
-                            />
-                          </div>
-                          <div className="md:col-span-1 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = editingUnit.virtualTourRooms.filter(
-                                  (_, idx) => idx !== rIdx,
-                                );
-                                setEditingUnit({ ...editingUnit, virtualTourRooms: next });
-                              }}
-                              aria-label="Hapus ruangan"
-                              className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+
+                          <AdminImageField
+                            label={`Tekstur Panorama 360° — ${room.roomName || `Ruangan ${rIdx + 1}`}`}
+                            value={room.panoramaUrl}
+                            profile="panorama"
+                            compact
+                            fallbackUrl={IMG_PANO_LIVING}
+                            helperText="Disarankan gambar panorama rasio 2:1 (otomatis dikompresi maks. 1600px)."
+                            onChange={(nextUrl) => {
+                              const next = [...editingUnit.virtualTourRooms];
+                              next[rIdx] = { ...room, panoramaUrl: nextUrl };
+                              setEditingUnit({ ...editingUnit, virtualTourRooms: next });
+                            }}
+                            onProcessingChange={handleImageProcessing}
+                            onFeedback={notify}
+                          />
+
+                          {/* Room Navigation Hotspots */}
+                          <div className="pt-2 border-t border-[#E3DDD3] space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-[#666159]">
+                                Titik Navigasi Antar-Ruang ({room.hotspots.length})
+                              </span>
+                              {otherRooms.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const target = otherRooms[0];
+                                    const nextHs: TourHotspot = {
+                                      id: `hs-${Date.now()}-${room.hotspots.length + 1}`,
+                                      label: `Ke ${target.roomName}`,
+                                      targetRoomId: target.roomId,
+                                      yawDeg: 0,
+                                      pitchDeg: -8,
+                                    };
+                                    const nextRooms = [...editingUnit.virtualTourRooms];
+                                    nextRooms[rIdx] = {
+                                      ...room,
+                                      hotspots: [...room.hotspots, nextHs],
+                                    };
+                                    setEditingUnit({ ...editingUnit, virtualTourRooms: nextRooms });
+                                  }}
+                                  className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-[#E3DDD3] rounded-md hover:bg-[#F2EFE9] cursor-pointer"
+                                >
+                                  + Tambah Hotspot
+                                </button>
+                              )}
+                            </div>
+
+                            {otherRooms.length === 0 ? (
+                              <p className="text-[11px] text-[#8B857B]">
+                                Tambahkan minimal 2 ruangan untuk menautkan navigasi hotspot.
+                              </p>
+                            ) : (
+                              room.hotspots.length > 0 && (
+                                <div className="space-y-2">
+                                  {room.hotspots.map((hs, hsIdx) => (
+                                    <div
+                                      key={hs.id}
+                                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-[#E3DDD3]"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={hs.label}
+                                        placeholder="Label arah"
+                                        onChange={(e) => {
+                                          const nextRooms = [...editingUnit.virtualTourRooms];
+                                          const nextHs = [...room.hotspots];
+                                          nextHs[hsIdx] = { ...hs, label: e.target.value };
+                                          nextRooms[rIdx] = { ...room, hotspots: nextHs };
+                                          setEditingUnit({
+                                            ...editingUnit,
+                                            virtualTourRooms: nextRooms,
+                                          });
+                                        }}
+                                        className="sm:col-span-4 px-2 py-1 text-xs border border-[#E3DDD3] rounded"
+                                      />
+                                      <select
+                                        aria-label="Ruangan tujuan hotspot"
+                                        value={hs.targetRoomId}
+                                        onChange={(e) => {
+                                          const nextRooms = [...editingUnit.virtualTourRooms];
+                                          const nextHs = [...room.hotspots];
+                                          nextHs[hsIdx] = { ...hs, targetRoomId: e.target.value };
+                                          nextRooms[rIdx] = { ...room, hotspots: nextHs };
+                                          setEditingUnit({
+                                            ...editingUnit,
+                                            virtualTourRooms: nextRooms,
+                                          });
+                                        }}
+                                        className="sm:col-span-4 px-2 py-1 text-xs border border-[#E3DDD3] rounded"
+                                      >
+                                        {otherRooms.map((opt) => (
+                                          <option key={opt.roomId} value={opt.roomId}>
+                                            → {opt.roomName}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        type="number"
+                                        min={-180}
+                                        max={180}
+                                        title="Yaw (°)"
+                                        placeholder="Yaw"
+                                        value={hs.yawDeg}
+                                        onChange={(e) => {
+                                          const nextRooms = [...editingUnit.virtualTourRooms];
+                                          const nextHs = [...room.hotspots];
+                                          nextHs[hsIdx] = { ...hs, yawDeg: Number(e.target.value) };
+                                          nextRooms[rIdx] = { ...room, hotspots: nextHs };
+                                          setEditingUnit({
+                                            ...editingUnit,
+                                            virtualTourRooms: nextRooms,
+                                          });
+                                        }}
+                                        className="sm:col-span-1 px-2 py-1 text-xs font-mono border border-[#E3DDD3] rounded"
+                                      />
+                                      <input
+                                        type="number"
+                                        min={-60}
+                                        max={60}
+                                        title="Pitch (°)"
+                                        placeholder="Pitch"
+                                        value={hs.pitchDeg}
+                                        onChange={(e) => {
+                                          const nextRooms = [...editingUnit.virtualTourRooms];
+                                          const nextHs = [...room.hotspots];
+                                          nextHs[hsIdx] = {
+                                            ...hs,
+                                            pitchDeg: Number(e.target.value),
+                                          };
+                                          nextRooms[rIdx] = { ...room, hotspots: nextHs };
+                                          setEditingUnit({
+                                            ...editingUnit,
+                                            virtualTourRooms: nextRooms,
+                                          });
+                                        }}
+                                        className="sm:col-span-2 px-2 py-1 text-xs font-mono border border-[#E3DDD3] rounded"
+                                      />
+                                      <div className="sm:col-span-1 text-right">
+                                        <button
+                                          type="button"
+                                          aria-label="Hapus hotspot"
+                                          onClick={() => {
+                                            const nextRooms = [...editingUnit.virtualTourRooms];
+                                            nextRooms[rIdx] = {
+                                              ...room,
+                                              hotspots: room.hotspots.filter(
+                                                (_, idx) => idx !== hsIdx,
+                                              ),
+                                            };
+                                            setEditingUnit({
+                                              ...editingUnit,
+                                              virtualTourRooms: nextRooms,
+                                            });
+                                          }}
+                                          className="p-1 text-[#B42318] hover:bg-[#FCECEB] rounded cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )
+                            )}
                           </div>
                         </div>
-
-                        <AdminImageField
-                          label={`Tekstur Panorama 360° — ${room.roomName || `Ruangan ${rIdx + 1}`}`}
-                          value={room.panoramaUrl}
-                          profile="panorama"
-                          compact
-                          fallbackUrl={IMG_PANO_LIVING}
-                          helperText="Disarankan gambar panorama rasio 2:1 (otomatis dikompresi maks. 1600px)."
-                          onChange={(nextUrl) => {
-                            const next = [...editingUnit.virtualTourRooms];
-                            next[rIdx] = { ...room, panoramaUrl: nextUrl };
-                            setEditingUnit({ ...editingUnit, virtualTourRooms: next });
-                          }}
-                          onProcessingChange={handleImageProcessing}
-                          onFeedback={notify}
-                        />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1577,13 +2006,13 @@ export function AdminPanel({
                               : 'text-[#666159]'
                         }`}
                       >
-                        Estimasi ukuran dokumen Firestore: {formatBytesLabel(unitBytes)} /{' '}
+                        Estimasi ukuran payload data: {formatBytesLabel(unitBytes)} /{' '}
                         {formatBytesLabel(MAX_FIRESTORE_DOC_BYTES)}
                       </p>
                       <div className="flex justify-end gap-3">
                         <button
                           type="button"
-                          onClick={() => setEditingUnit(null)}
+                          onClick={() => unitEditor.close()}
                           className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Batal
@@ -1592,18 +2021,40 @@ export function AdminPanel({
                           type="button"
                           disabled={isBusy || isImageProcessing}
                           onClick={async () => {
-                            if (!editingUnit.name.trim()) {
-                              notify('err', 'Nama unit wajib diisi.');
+                            if (
+                              editingUnit.name.trim().length < 2 ||
+                              editingUnit.cluster.trim().length < 2 ||
+                              editingUnit.typeLabel.trim().length < 2
+                            ) {
+                              notify(
+                                'err',
+                                'Nama unit, klaster, dan label tipe wajib diisi (minimal 2 karakter).',
+                              );
                               return;
                             }
+                            if (
+                              !Number.isFinite(editingUnit.priceIdr) ||
+                              editingUnit.priceIdr < 0 ||
+                              !Number.isFinite(editingUnit.carports) ||
+                              editingUnit.carports < 0
+                            ) {
+                              notify('err', 'Harga unit dan kapasitas carport harus bernilai valid.');
+                              return;
+                            }
+                            const cleanedUnit: Unit = {
+                              ...editingUnit,
+                              highlights: editingUnit.highlights
+                                .map((h) => h.trim())
+                                .filter((h) => h.length > 0),
+                            };
                             setIsBusy(true);
                             try {
-                              await saveUnit(editingUnit, isNewUnit);
+                              const saved = await saveUnit(cleanedUnit, isNewUnit);
                               notify(
                                 'ok',
-                                `Unit ${editingUnit.name} berhasil disimpan ke Firestore.`,
+                                `Unit ${saved.name} berhasil disimpan ke NeonDB.`,
                               );
-                              setEditingUnit(null);
+                              unitEditor.close();
                             } catch (err) {
                               notify(
                                 'err',
@@ -1659,10 +2110,7 @@ export function AdminPanel({
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsNewUnit(false);
-                            setEditingUnit(cloneUnitForEdit(u));
-                          }}
+                          onClick={() => unitEditor.openEdit(u)}
                           className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
                         >
                           Edit
@@ -1722,6 +2170,36 @@ export function AdminPanel({
                 <h2 className="font-display text-2xl font-semibold">
                   {isNewGallery ? 'Tambah Item Galeri' : `Edit Foto: ${editingGallery.title}`}
                 </h2>
+                {galleryEditor.hasRemoteUpdate && (
+                  <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6B4A12]">
+                    <span>
+                      Foto galeri ini diperbarui di server saat Anda mengedit. Simpan untuk menimpa
+                      atau muat versi terbaru.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => galleryEditor.acceptRemoteUpdate()}
+                      className="px-3 py-1.5 bg-white border border-[#D8B474] rounded-lg font-semibold text-[#1C1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Muat Data Terbaru
+                    </button>
+                  </div>
+                )}
+                {galleryEditor.wasDeletedRemotely && (
+                  <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#B42318]">
+                    <span>
+                      Item galeri ini telah dihapus di server. Simpan sebagai entri baru atau tutup
+                      editor.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => galleryEditor.switchToCreateCopy()}
+                      className="px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Simpan sebagai Foto Baru
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-medium mb-1">Judul Foto *</label>
@@ -1789,7 +2267,7 @@ export function AdminPanel({
                 <div className="flex justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setEditingGallery(null)}
+                    onClick={() => galleryEditor.close()}
                     className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Batal
@@ -1805,8 +2283,8 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveGalleryItem(editingGallery, isNewGallery);
-                        notify('ok', 'Item galeri berhasil disimpan.');
-                        setEditingGallery(null);
+                        notify('ok', 'Item galeri berhasil disimpan ke NeonDB.');
+                        galleryEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
                       } finally {
@@ -1842,10 +2320,7 @@ export function AdminPanel({
                   <div className="px-4 pb-4 flex items-center justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsNewGallery(false);
-                        setEditingGallery({ ...item });
-                      }}
+                      onClick={() => galleryEditor.openEdit(item)}
                       className="px-3 py-1.5 text-xs font-medium bg-[#F2EFE9] rounded-lg cursor-pointer"
                     >
                       Edit
@@ -1858,7 +2333,7 @@ export function AdminPanel({
                         try {
                           await deleteGalleryItem(item.id);
                           if (editingGallery?.id === item.id) {
-                            setEditingGallery(null);
+                            galleryEditor.close();
                           }
                           notify('ok', 'Foto galeri dihapus.');
                         } catch (err) {
@@ -1903,6 +2378,36 @@ export function AdminPanel({
                 <h2 className="font-display text-2xl font-semibold">
                   {isNewArticle ? 'Artikel Baru' : `Edit Artikel: ${editingArticle.title}`}
                 </h2>
+                {articleEditor.hasRemoteUpdate && (
+                  <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6B4A12]">
+                    <span>
+                      Artikel ini diperbarui di server saat Anda mengedit. Simpan untuk menimpa atau
+                      muat versi terbaru.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => articleEditor.acceptRemoteUpdate()}
+                      className="px-3 py-1.5 bg-white border border-[#D8B474] rounded-lg font-semibold text-[#1C1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Muat Data Terbaru
+                    </button>
+                  </div>
+                )}
+                {articleEditor.wasDeletedRemotely && (
+                  <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#B42318]">
+                    <span>
+                      Artikel ini telah dihapus di server. Simpan sebagai artikel baru atau tutup
+                      editor.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => articleEditor.switchToCreateCopy()}
+                      className="px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Simpan sebagai Artikel Baru
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="md:col-span-2">
                     <label className="block text-xs font-medium mb-1">Judul Artikel *</label>
@@ -2020,7 +2525,7 @@ export function AdminPanel({
                 <div className="flex justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setEditingArticle(null)}
+                    onClick={() => articleEditor.close()}
                     className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Batal
@@ -2043,8 +2548,8 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveArticle(editingArticle, isNewArticle);
-                        notify('ok', 'Artikel berhasil disimpan.');
-                        setEditingArticle(null);
+                        notify('ok', 'Artikel berhasil disimpan ke NeonDB.');
+                        articleEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
                       } finally {
@@ -2088,10 +2593,7 @@ export function AdminPanel({
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsNewArticle(false);
-                            setEditingArticle({ ...art });
-                          }}
+                          onClick={() => articleEditor.openEdit(art)}
                           className="px-3 py-1.5 bg-[#F2EFE9] rounded-lg font-medium cursor-pointer"
                         >
                           Edit
@@ -2104,7 +2606,7 @@ export function AdminPanel({
                             try {
                               await deleteArticle(art.id);
                               if (editingArticle?.id === art.id) {
-                                setEditingArticle(null);
+                                articleEditor.close();
                               }
                               notify('ok', 'Artikel dihapus.');
                             } catch (err) {
@@ -2139,9 +2641,8 @@ export function AdminPanel({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setIsNewFaq(true);
-                  setEditingFaq({
+                onClick={() =>
+                  faqEditor.openNew({
                     id: slugifyId('faq', 'pertanyaan'),
                     question: '',
                     answer: '',
@@ -2150,8 +2651,8 @@ export function AdminPanel({
                     ctaLabel: '',
                     order: faqs.length + 1,
                     published: true,
-                  });
-                }}
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -2164,6 +2665,36 @@ export function AdminPanel({
                 <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
                   {isNewFaq ? 'Tambah FAQ Baru' : 'Edit Pertanyaan FAQ'}
                 </h2>
+                {faqEditor.hasRemoteUpdate && (
+                  <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6B4A12]">
+                    <span>
+                      FAQ ini diperbarui di server saat Anda mengedit. Simpan untuk menimpa atau
+                      muat versi terbaru.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => faqEditor.acceptRemoteUpdate()}
+                      className="px-3 py-1.5 bg-white border border-[#D8B474] rounded-lg font-semibold text-[#1C1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Muat Data Terbaru
+                    </button>
+                  </div>
+                )}
+                {faqEditor.wasDeletedRemotely && (
+                  <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#B42318]">
+                    <span>
+                      Item FAQ ini telah dihapus di server. Simpan sebagai entri baru atau tutup
+                      editor.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => faqEditor.switchToCreateCopy()}
+                      className="px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Simpan sebagai FAQ Baru
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
@@ -2272,7 +2803,7 @@ export function AdminPanel({
                 <div className="flex justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setEditingFaq(null)}
+                    onClick={() => faqEditor.close()}
                     className="px-4 py-2 text-xs font-semibold bg-[#F2EFE9] rounded-lg cursor-pointer"
                   >
                     Batal
@@ -2294,8 +2825,8 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveFaq(editingFaq, isNewFaq);
-                        notify('ok', 'Item FAQ berhasil disimpan ke Firestore.');
-                        setEditingFaq(null);
+                        notify('ok', 'Item FAQ berhasil disimpan ke NeonDB.');
+                        faqEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan FAQ.');
                       } finally {
@@ -2342,10 +2873,7 @@ export function AdminPanel({
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsNewFaq(false);
-                            setEditingFaq({ ...faqItem });
-                          }}
+                          onClick={() => faqEditor.openEdit(faqItem)}
                           className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
                         >
                           Edit
@@ -2359,7 +2887,7 @@ export function AdminPanel({
                             try {
                               await deleteFaq(faqItem.id);
                               if (editingFaq?.id === faqItem.id) {
-                                setEditingFaq(null);
+                                faqEditor.close();
                               }
                               notify('ok', 'Pertanyaan FAQ dihapus.');
                             } catch (err) {
@@ -2387,17 +2915,6 @@ export function AdminPanel({
         {/* TAB 6: USER MANAGEMENT (Admin Only) */}
         {activeTab === 'users' && isAdminRole && (
           <div className="space-y-4">
-            {!isBootstrapAdmin && (
-              <div className="p-4 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl text-xs text-[#666159]">
-                Daftar seluruh akun tersinkronisasi penuh untuk akun Administrator utama (
-                <span className="font-mono text-[#1C1B18]">
-                  {BOOTSTRAP_ADMIN_EMAILS.join(' / ')}
-                </span>
-                ). Anda tetap dapat mendaftarkan atau memperbarui profil pengguna secara langsung
-                menggunakan UID Firebase melalui tombol{' '}
-                <span className="font-semibold text-[#1C1B18]">Daftarkan Profil UID</span>.
-              </div>
-            )}
             <UserManagementTab users={allUsers} currentUserUid={user.uid} onNotify={notify} />
           </div>
         )}
@@ -2423,7 +2940,7 @@ export function AdminPanel({
                     onClick={async () => {
                       setIsBusy(true);
                       try {
-                        const result = await applySalatigaBrandSyncToFirestore();
+                        const result = await applySalatigaBrandSync();
                         const syncedSettings = normalizeSettingsForForm(
                           result.settings ?? DEFAULT_SITE_SETTINGS,
                         );
@@ -3078,9 +3595,8 @@ export function AdminPanel({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsNewMapPoint(true);
-                    setEditingMapPoint({
+                  onClick={() =>
+                    mapPointEditor.openNew({
                       id: slugifyId('mp', 'lokasi'),
                       name: '',
                       category: 'Komersial',
@@ -3090,8 +3606,8 @@ export function AdminPanel({
                       distanceLabel: '2,0 km',
                       travelMinutes: 5,
                       description: '',
-                    });
-                  }}
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1C1B18] text-white text-xs font-semibold rounded-lg cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -3101,6 +3617,36 @@ export function AdminPanel({
 
               {editingMapPoint && (
                 <div className="p-4 bg-[#FAF8F4] border border-[#9A6B3F] rounded-xl space-y-3">
+                  {mapPointEditor.hasRemoteUpdate && (
+                    <div className="p-3 bg-[#FFF8EB] border border-[#E7C68E] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#6B4A12]">
+                      <span>
+                        Titik peta ini diperbarui di server saat Anda mengedit. Simpan untuk menimpa
+                        atau muat versi terbaru.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => mapPointEditor.acceptRemoteUpdate()}
+                        className="px-2.5 py-1 bg-white border border-[#D8B474] rounded-md font-semibold text-[#1C1B18] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Muat Data Terbaru
+                      </button>
+                    </div>
+                  )}
+                  {mapPointEditor.wasDeletedRemotely && (
+                    <div className="p-3 bg-[#FCECEB] border border-[#F2C6C2] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#B42318]">
+                      <span>
+                        Titik peta ini telah dihapus di server. Simpan sebagai titik baru atau
+                        tutup editor.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => mapPointEditor.switchToCreateCopy()}
+                        className="px-2.5 py-1 bg-white border border-[#F2C6C2] rounded-md font-semibold text-[#B42318] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Simpan sebagai Titik Baru
+                      </button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                     <input
                       type="text"
@@ -3211,7 +3757,7 @@ export function AdminPanel({
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setEditingMapPoint(null)}
+                      onClick={() => mapPointEditor.close()}
                       className="px-3 py-1.5 text-xs bg-[#F2EFE9] rounded-lg cursor-pointer"
                     >
                       Batal
@@ -3227,8 +3773,8 @@ export function AdminPanel({
                         setIsBusy(true);
                         try {
                           await saveMapPoint(editingMapPoint, isNewMapPoint);
-                          notify('ok', 'Titik peta disimpan.');
-                          setEditingMapPoint(null);
+                          notify('ok', 'Titik peta disimpan ke NeonDB.');
+                          mapPointEditor.close();
                         } catch (err) {
                           notify(
                             'err',
@@ -3271,10 +3817,7 @@ export function AdminPanel({
                         <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setIsNewMapPoint(false);
-                              setEditingMapPoint({ ...mp });
-                            }}
+                            onClick={() => mapPointEditor.openEdit(mp)}
                             className="px-2.5 py-1 bg-[#F2EFE9] rounded-md cursor-pointer"
                           >
                             Edit
@@ -3287,7 +3830,7 @@ export function AdminPanel({
                               try {
                                 await deleteMapPoint(mp.id);
                                 if (editingMapPoint?.id === mp.id) {
-                                  setEditingMapPoint(null);
+                                  mapPointEditor.close();
                                 }
                                 notify('ok', 'Titik peta dihapus.');
                               } catch (err) {

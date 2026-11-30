@@ -21,6 +21,7 @@ export function QuickContactSection({
   const [interestedUnit, setInterestedUnit] = useState(
     preselectedUnit || units[0]?.name || 'Konsultasi Umum Kawasan',
   );
+  const [hasManualUnitChoice, setHasManualUnitChoice] = useState(Boolean(preselectedUnit));
   const [preferredDate, setPreferredDate] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -30,8 +31,16 @@ export function QuickContactSection({
   useEffect(() => {
     if (preselectedUnit) {
       setInterestedUnit(preselectedUnit);
+      setHasManualUnitChoice(true);
     }
   }, [preselectedUnit]);
+
+  useEffect(() => {
+    if (preselectedUnit || hasManualUnitChoice) return;
+    if (units.length > 0 && !units.some((u) => u.name === interestedUnit)) {
+      setInterestedUnit(units[0].name);
+    }
+  }, [units, preselectedUnit, hasManualUnitChoice, interestedUnit]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,8 +83,8 @@ export function QuickContactSection({
     } catch (err) {
       setErrorMsg(
         err instanceof Error
-          ? 'Gagal mengirim permintaan. Silakan hubungi WhatsApp resmi kami.'
-          : 'Terjadi kesalahan saat menyimpan pesan.',
+          ? err.message
+          : 'Terjadi kesalahan saat menyimpan pesan. Silakan hubungi WhatsApp resmi kami.',
       );
     } finally {
       setSubmitting(false);
@@ -246,7 +255,10 @@ export function QuickContactSection({
                 </label>
                 <select
                   value={interestedUnit}
-                  onChange={(e) => setInterestedUnit(e.target.value)}
+                  onChange={(e) => {
+                    setInterestedUnit(e.target.value);
+                    setHasManualUnitChoice(true);
+                  }}
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#E3DDD3] rounded-lg text-[#1C1B18] focus:outline-none focus:border-[#9A6B3F]"
                 >
                   <option value="Konsultasi Umum Kawasan">Konsultasi Umum Kawasan</option>

@@ -33,7 +33,7 @@ export function getPrismaClient(): PrismaClient | null {
     } catch (err) {
       globalForPrisma.dbReady = false;
       globalForPrisma.dbStatusReason =
-        err instanceof Error ? err.message : 'Failed to initialize Prisma client.';
+        err instanceof Error ? err.message : 'Gagal menginisialisasi klien Prisma.';
       return null;
     }
   }
@@ -46,12 +46,34 @@ export function isDatabaseReady(): boolean {
 }
 
 export function getDatabaseStatusReason(): string {
-  return globalForPrisma.dbStatusReason || 'Database not initialized.';
+  return globalForPrisma.dbStatusReason || 'Database NeonDB belum terinisialisasi.';
 }
 
 export function markDatabaseUnavailable(reason: string): void {
   globalForPrisma.dbReady = false;
   globalForPrisma.dbStatusReason = reason;
+}
+
+export function isPrismaNotFoundError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2025',
+  );
+}
+
+export function isPrismaConnectionOrSchemaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  if (['P1001', 'P1002', 'P1008', 'P1017', 'P2021', 'P2022'].includes(code)) {
+    return true;
+  }
+  const message =
+    err instanceof Error ? err.message : String((err as { message?: unknown }).message || '');
+  return /Can't reach database server|Connection terminated|ECONNRESET|ETIMEDOUT|ECONNREFUSED|does not exist/i.test(
+    message,
+  );
 }
 
 export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<void> {
@@ -81,7 +103,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
       "status" TEXT NOT NULL,
       "heroImage" TEXT NOT NULL,
       "galleryImages" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
-      "description" TEXT NOT NULL,
+      "description" TEXT NOT NULL DEFAULT '',
       "highlights" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
       "virtualTourRooms" JSONB NOT NULL,
       "featured" BOOLEAN NOT NULL DEFAULT false,
@@ -178,15 +200,15 @@ export async function connectDatabase(): Promise<boolean> {
   if (!hasValidPostgresUrl()) {
     globalForPrisma.dbReady = false;
     globalForPrisma.dbStatusReason =
-      'DATABASE_URL environment variable is missing or not a PostgreSQL connection string.';
-    console.warn(`[Database] ${globalForPrisma.dbStatusReason} Using fallback showcase data.`);
+      'Variabel DATABASE_URL belum dikonfigurasi atau bukan string koneksi PostgreSQL.';
+    console.warn(`[Database] ${globalForPrisma.dbStatusReason}`);
     return false;
   }
 
   const client = getPrismaClient();
   if (!client) {
     globalForPrisma.dbReady = false;
-    globalForPrisma.dbStatusReason = 'Prisma client could not be instantiated.';
+    globalForPrisma.dbStatusReason = 'Klien Prisma gagal diinisialisasi.';
     return false;
   }
 
@@ -195,14 +217,14 @@ export async function connectDatabase(): Promise<boolean> {
     await client.$queryRaw`SELECT 1`;
     await ensurePostgresSchemaTables(client);
     globalForPrisma.dbReady = true;
-    globalForPrisma.dbStatusReason = 'Connected to NeonDB PostgreSQL.';
+    globalForPrisma.dbStatusReason = 'Tersambung ke NeonDB PostgreSQL.';
     console.log('[Database] Connected to NeonDB PostgreSQL.');
     return true;
   } catch (err) {
     globalForPrisma.dbReady = false;
     const message = err instanceof Error ? err.message : 'Unknown connection error';
-    globalForPrisma.dbStatusReason = 'Unable to reach NeonDB PostgreSQL.';
-    console.warn('[Database] Connection failed, serving fallback showcase data:', message);
+    globalForPrisma.dbStatusReason = 'Tidak dapat terhubung ke server database NeonDB PostgreSQL.';
+    console.warn('[Database] Connection failed:', message);
     return false;
   }
 }

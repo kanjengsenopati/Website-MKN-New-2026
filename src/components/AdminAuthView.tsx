@@ -10,7 +10,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { IMG_HERO } from '../data/seedData';
-import { getAuthStatus, loginUser, setupInitialAdmin } from '../lib/apiService';
+import {
+  getAuthStatus,
+  loginUser,
+  setupInitialAdmin,
+  type SyncStatus,
+} from '../lib/apiService';
 import {
   PRIMARY_ADMIN_EMAIL,
   type SiteSettings,
@@ -23,6 +28,9 @@ interface AdminAuthViewProps {
   user: UserProfile | null;
   userProfile: UserProfile | null;
   isAuthorizedStaffOrAdmin: boolean;
+  syncStatus?: SyncStatus;
+  sessionExpiredNotice?: string | null;
+  onRetrySync?: () => void;
   onExitAdmin: () => void;
   onProfileSynced: (profile: UserProfile) => void;
   onLogout?: () => void;
@@ -34,6 +42,9 @@ export function AdminAuthView({
   settings,
   user,
   userProfile,
+  syncStatus,
+  sessionExpiredNotice,
+  onRetrySync,
   onExitAdmin,
   onProfileSynced,
   onLogout,
@@ -232,6 +243,33 @@ export function AdminAuthView({
                       : 'Masukkan email terdaftar untuk pemulihan.'}
                 </p>
               </div>
+
+              {sessionExpiredNotice && (
+                <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl text-xs text-[#6B4A12] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{sessionExpiredNotice}</span>
+                </div>
+              )}
+
+              {(syncStatus?.state === 'error' || syncStatus?.state === 'degraded') && (
+                <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl text-xs text-[#B42318] flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      {syncStatus.message || 'Koneksi ke database NeonDB sedang bermasalah.'}
+                    </span>
+                  </div>
+                  {onRetrySync && (
+                    <button
+                      type="button"
+                      onClick={onRetrySync}
+                      className="px-2.5 py-1 bg-white border border-[#F2C6C2] rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Coba Ulang
+                    </button>
+                  )}
+                </div>
+              )}
 
               {errorBanner && (
                 <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl text-xs text-[#B42318] flex items-start gap-2">

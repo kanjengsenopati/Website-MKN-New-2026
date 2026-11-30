@@ -89,7 +89,20 @@ export function GalleryAndUnitsSection({
     setDpPercent(effectiveKpr.defaultDpPercent);
     setTenorYears(effectiveKpr.defaultTenorYears);
     setInterestRatePercent(effectiveKpr.annualInterestRatePercent);
-  }, [effectiveKpr, selectedUnit?.id]);
+  }, [
+    effectiveKpr.defaultDpPercent,
+    effectiveKpr.defaultTenorYears,
+    effectiveKpr.annualInterestRatePercent,
+    selectedUnit?.id,
+  ]);
+
+  useEffect(() => {
+    if (!selectedUnit) return;
+    const maxIdx = Math.max(0, selectedUnit.galleryImages.length - 1);
+    if (activeUnitPhotoIdx > maxIdx) {
+      setActiveUnitPhotoIdx(maxIdx);
+    }
+  }, [selectedUnit, activeUnitPhotoIdx]);
 
   // Gallery state
   const [galleryCategory, setGalleryCategory] = useState<'Semua' | GalleryCategory>('Semua');
@@ -564,19 +577,23 @@ export function GalleryAndUnitsSection({
                     </div>
                   </div>
 
-                  <div>
-                    <h4 className="text-sm font-semibold text-[#1C1B18] mb-2.5">
-                      Keunggulan & Spesifikasi Teknis
-                    </h4>
-                    <ul className="space-y-2 text-sm text-[#666159]">
-                      {selectedUnit.highlights.map((hl, i) => (
-                        <li key={i} className="flex items-start gap-2.5">
-                          <span className="font-mono text-xs text-[#9A6B3F] mt-0.5">0{i + 1}.</span>
-                          <span>{hl}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                  {selectedUnit.highlights.length > 0 && (
+                    <div>
+                      <h4 className="text-sm font-semibold text-[#1C1B18] mb-2.5">
+                        Keunggulan & Spesifikasi Teknis
+                      </h4>
+                      <ul className="space-y-2 text-sm text-[#666159]">
+                        {selectedUnit.highlights.map((hl, i) => (
+                          <li key={i} className="flex items-start gap-2.5">
+                            <span className="font-mono text-xs text-[#9A6B3F] mt-0.5 tabular-nums">
+                              {String(i + 1).padStart(2, '0')}.
+                            </span>
+                            <span>{hl}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
 
                 {/* Interactive KPR Calculator */}

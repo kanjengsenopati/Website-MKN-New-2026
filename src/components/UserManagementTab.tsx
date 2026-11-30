@@ -45,6 +45,26 @@ export function UserManagementTab({
   const [editingUid, setEditingUid] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDepartment, setEditDepartment] = useState('');
+  const [editBaseline, setEditBaseline] = useState<{
+    displayName: string;
+    department: string;
+  } | null>(null);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
+
+  const editingTargetUser = useMemo(
+    () => (editingUid ? users.find((u) => u.uid === editingUid) ?? null : null),
+    [users, editingUid],
+  );
+
+  const hasInlineConflict = useMemo(() => {
+    if (!editingUid || !editBaseline || !editingTargetUser) return false;
+    const remoteChanged =
+      editingTargetUser.displayName !== editBaseline.displayName ||
+      (editingTargetUser.department || 'Umum') !== editBaseline.department;
+    const localDirty =
+      editName !== editBaseline.displayName || editDepartment !== editBaseline.department;
+    return remoteChanged && localDirty;
+  }, [editingUid, editBaseline, editingTargetUser, editName, editDepartment]);
 
   const metrics = useMemo(() => {
     return {
@@ -75,6 +95,11 @@ export function UserManagementTab({
       onNotify('err', 'Peran Administrator utama tidak dapat diturunkan.');
       return;
     }
+    if (userItem.uid === currentUserUid && nextRole !== 'admin') {
+      onNotify('err', 'Anda tidak dapat menurunkan peran akun yang sedang digunakan.');
+      return;
+    }
+    setBusyUid(userItem.uid);
     try {
       await updateUserProfileByAdmin(userItem.uid, {
         displayName: userItem.displayName,
@@ -85,6 +110,8 @@ export function UserManagementTab({
       onNotify('ok', `Peran ${userItem.displayName} diubah menjadi ${ROLE_LABELS[nextRole]}.`);
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Gagal mengubah peran pengguna.');
+    } finally {
+      setBusyUid(null);
     }
   };
 
@@ -93,7 +120,12 @@ export function UserManagementTab({
       onNotify('err', 'Akun Administrator utama harus tetap aktif.');
       return;
     }
+    if (userItem.uid === currentUserUid) {
+      onNotify('err', 'Anda tidak dapat menonaktifkan akun yang sedang digunakan.');
+      return;
+    }
     const nextStatus: UserStatus = userItem.status === 'aktif' ? 'nonaktif' : 'aktif';
+    setBusyUid(userItem.uid);
     try {
       await updateUserProfileByAdmin(userItem.uid, {
         displayName: userItem.displayName,
@@ -109,6 +141,8 @@ export function UserManagementTab({
       );
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Gagal mengubah status akun.');
+    } finally {
+      setBusyUid(null);
     }
   };
 
@@ -117,6 +151,7 @@ export function UserManagementTab({
       onNotify('err', 'Nama tampilan minimal 2 karakter.');
       return;
     }
+    setBusyUid(userItem.uid);
     try {
       await updateUserProfileByAdmin(userItem.uid, {
         displayName: editName.trim(),
@@ -125,9 +160,12 @@ export function UserManagementTab({
         department: editDepartment.trim(),
       });
       setEditingUid(null);
-      onNotify('ok', `Profil ${editName.trim()} diperbarui.`);
+      setEditBaseline(null);
+      onNotify('ok', `Profil ${editName.trim()} diperbarui di NeonDB.`);
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Gagal menyimpan detail pengguna.');
+    } finally {
+      setBusyUid(null);
     }
   };
 
@@ -401,7 +439,7 @@ export function UserManagementTab({
                     <td className="py-3.5 px-4">
                       <select
                         aria-label={`Ubah peran ${u.displayName}`}
-                        disabled={isBootstrap}
+                        disabled={isBootstrap || isSelf || busyUid === u.uid}
                         value={u.role}
                         onChange={(e) => handleRoleChange(u, e.target.value as UserRole)}
                         className="px-2.5 py-1.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-lg text-xs font-medium disabled:opacity-60"
@@ -414,7 +452,7 @@ export function UserManagementTab({
                     <td className="py-3.5 px-4">
                       <button
                         type="button"
-                        disabled={isBootstrap}
+                        disabled={isBootstrap || isSelf || busyUid === u.uid}
                         onClick={() => handleStatusToggle(u)}
                         className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                           u.status === 'aktif'
@@ -430,30 +468,45 @@ export function UserManagementTab({
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-2">
                       {isEditing ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleSaveDetails(u)}
-                            className="px-2.5 py-1 bg-[#9A6B3F] text-white rounded-md font-medium cursor-pointer"
-                          >
-                            Simpan
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingUid(null)}
-                            className="px-2.5 py-1 bg-[#F2EFE9] rounded-md cursor-pointer"
-                          >
-                            Batal
-                          </button>
-                        </>
+                        <div className="inline-flex flex-col items-end gap-1.5">
+                          {hasInlineConflict && (
+                            <span className="text-[11px] font-medium text-[#6B4A12]">
+                              Data berubah di server
+                            </span>
+                          )}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyUid === u.uid}
+                              onClick={() => handleSaveDetails(u)}
+                              className="px-2.5 py-1 bg-[#9A6B3F] text-white rounded-md font-medium disabled:opacity-60 cursor-pointer"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyUid === u.uid}
+                              onClick={() => {
+                                setEditingUid(null);
+                                setEditBaseline(null);
+                              }}
+                              className="px-2.5 py-1 bg-[#F2EFE9] rounded-md cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        </div>
                       ) : (
                         <>
                           <button
                             type="button"
+                            disabled={busyUid === u.uid}
                             onClick={() => {
+                              const dept = u.department || 'Umum';
                               setEditingUid(u.uid);
                               setEditName(u.displayName);
-                              setEditDepartment(u.department || 'Umum');
+                              setEditDepartment(dept);
+                              setEditBaseline({ displayName: u.displayName, department: dept });
                             }}
                             className="px-2.5 py-1 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-md font-medium cursor-pointer"
                           >
@@ -462,8 +515,10 @@ export function UserManagementTab({
                           {!isSelf && !isBootstrap && (
                             <button
                               type="button"
+                              disabled={busyUid === u.uid}
                               aria-label={`Hapus ${u.displayName}`}
                               onClick={async () => {
+                                setBusyUid(u.uid);
                                 try {
                                   await deleteUserProfileByAdmin(u.uid);
                                   onNotify('ok', `Profil ${u.displayName} dihapus.`);
@@ -474,9 +529,11 @@ export function UserManagementTab({
                                       ? err.message
                                       : 'Gagal menghapus pengguna.',
                                   );
+                                } finally {
+                                  setBusyUid(null);
                                 }
                               }}
-                              className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-md cursor-pointer inline-flex align-middle"
+                              className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-md disabled:opacity-50 cursor-pointer inline-flex align-middle"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
