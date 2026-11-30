@@ -102,25 +102,142 @@ function verifyAuthToken(token: string): SessionPayload | null {
   }
 }
 
-function extractBearerUser(req: Request): SessionPayload | null {
+const SESSION_COOKIE_NAME = 'kn_session';
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const pair of cookieHeader.split(';')) {
+    const idx = pair.indexOf('=');
+    if (idx <= 0) continue;
+    const key = pair.slice(0, idx).trim();
+    const val = pair.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return Boolean(req.secure || proto.split(',')[0]?.trim() === 'https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}`,
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
+  if (isSecureRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function verifyCookieCsrf(req: Request): boolean {
+  if (String(req.headers['x-requested-with'] || '') === 'XMLHttpRequest') {
+    return true;
+  }
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
+}
+
+function extractAuthContext(req: Request): { user: SessionPayload; viaCookie: boolean } | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
-  if (!token) return null;
-  return verifyAuthToken(token);
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim();
+    if (token) {
+      const verified = verifyAuthToken(token);
+      if (verified) return { user: verified, viaCookie: false };
+    }
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const verified = verifyAuthToken(cookieToken);
+    if (verified) return { user: verified, viaCookie: true };
+  }
+  return null;
+}
+
+async function canIncludeDrafts(req: Request): Promise<boolean> {
+  const ctx = extractAuthContext(req);
+  if (!ctx) return false;
+  const authUser = ctx.user;
+  const prisma = getPrismaClient();
+  if (prisma && isDatabaseReady() && authUser.uid !== 'env-admin') {
+    const dbUser = await prisma.user.findUnique({ where: { uid: authUser.uid } });
+    if (!dbUser || dbUser.status !== 'aktif') return false;
+    return dbUser.role === 'admin' || dbUser.role === 'staf';
+  }
+  return authUser.role === 'admin' || authUser.role === 'staf';
 }
 
 function requireAuth(allowedRoles?: Array<'admin' | 'staf'>) {
-  return (req: AuthRequest, res: Response, next: NextFunction) => {
-    const authUser = extractBearerUser(req);
-    if (!authUser) {
-      return res.status(401).json({ error: 'Sesi autentikasi tidak valid atau telah berakhir.' });
+  return async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const ctx = extractAuthContext(req);
+      if (!ctx) {
+        return res.status(401).json({ error: 'Sesi autentikasi tidak valid atau telah berakhir.' });
+      }
+      if (
+        ctx.viaCookie &&
+        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
+        !verifyCookieCsrf(req)
+      ) {
+        return res.status(403).json({ error: 'Verifikasi permintaan mutasi ditolak.' });
+      }
+
+      let resolvedUser = ctx.user;
+      const prisma = getPrismaClient();
+      if (prisma && isDatabaseReady() && resolvedUser.uid !== 'env-admin') {
+        const dbUser = await prisma.user.findUnique({ where: { uid: resolvedUser.uid } });
+        if (!dbUser || dbUser.status !== 'aktif') {
+          clearSessionCookie(req, res);
+          return res.status(401).json({ error: 'Akun tidak ditemukan atau nonaktif.' });
+        }
+        resolvedUser = {
+          ...resolvedUser,
+          email: dbUser.email,
+          displayName: dbUser.displayName,
+          role: dbUser.role as 'admin' | 'staf' | 'pengguna',
+        };
+      }
+
+      if (allowedRoles && !allowedRoles.includes(resolvedUser.role as 'admin' | 'staf')) {
+        return res.status(403).json({ error: 'Anda tidak memiliki izin untuk tindakan ini.' });
+      }
+      req.authUser = resolvedUser;
+      next();
+    } catch (err) {
+      next(err);
     }
-    if (allowedRoles && !allowedRoles.includes(authUser.role as 'admin' | 'staf')) {
-      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk tindakan ini.' });
-    }
-    req.authUser = authUser;
-    next();
   };
 }
 
@@ -142,128 +259,151 @@ function handleDbReadError(context: string, err: unknown): void {
   console.error(`[Database] ${context} error:`, err instanceof Error ? err.message : err);
 }
 
-export async function seedDatabaseIfNeeded(): Promise<number> {
+export async function seedDatabaseIfNeeded(forceCollections = false): Promise<number> {
   const prisma = getPrismaClient();
   if (!prisma || !isDatabaseReady()) return 0;
 
   let seededCount = 0;
 
   try {
-    // 1. Seed Units
-    const unitCount = await prisma.unit.count();
-    if (unitCount === 0) {
-      for (const u of DEFAULT_UNITS) {
-        await prisma.unit.create({
-          data: {
-            id: u.id,
-            name: u.name,
-            cluster: u.cluster,
-            typeLabel: u.typeLabel,
-            priceIdr: u.priceIdr,
-            landAreaSqm: u.landAreaSqm,
-            buildingAreaSqm: u.buildingAreaSqm,
-            bedrooms: u.bedrooms,
-            bathrooms: u.bathrooms,
-            carports: u.carports,
-            status: u.status,
-            heroImage: u.heroImage,
-            galleryImages: u.galleryImages,
-            description: (u.description || '').trim(),
-            highlights: u.highlights,
-            virtualTourRooms: u.virtualTourRooms as unknown as object,
-            featured: u.featured,
-          },
-        });
-        seededCount++;
-      }
-    }
-
-    // 2. Seed Gallery
-    const galleryCount = await prisma.galleryItem.count();
-    if (galleryCount === 0) {
-      for (const g of DEFAULT_GALLERY_ITEMS) {
-        await prisma.galleryItem.create({
-          data: {
-            id: g.id,
-            title: g.title,
-            category: g.category,
-            imageUrl: g.imageUrl,
-            caption: g.caption,
-            unitRefId: g.unitRefId || null,
-            order: g.order,
-          },
-        });
-        seededCount++;
-      }
-    }
-
-    // 3. Seed Articles
-    const articleCount = await prisma.article.count();
-    if (articleCount === 0) {
-      for (const a of DEFAULT_ARTICLES) {
-        await prisma.article.create({
-          data: {
-            id: a.id,
-            title: a.title,
-            category: a.category,
-            excerpt: a.excerpt,
-            content: a.content,
-            coverImage: a.coverImage,
-            authorName: a.authorName,
-            readTimeMinutes: a.readTimeMinutes,
-            published: a.published,
-          },
-        });
-        seededCount++;
-      }
-    }
-
-    // 4. Seed FAQs
-    const faqCount = await prisma.faqItem.count();
-    if (faqCount === 0) {
-      for (const f of DEFAULT_FAQS) {
-        await prisma.faqItem.create({
-          data: {
-            id: f.id,
-            question: f.question,
-            answer: f.answer,
-            category: f.category,
-            ctaType: f.ctaType,
-            ctaLabel: f.ctaLabel || null,
-            order: f.order,
-            published: f.published,
-          },
-        });
-        seededCount++;
-      }
-    }
-
-    // 5. Seed Map Points
-    const mapPointCount = await prisma.mapPoint.count();
-    if (mapPointCount === 0) {
-      for (const m of DEFAULT_MAP_POINTS) {
-        await prisma.mapPoint.create({
-          data: {
-            id: m.id,
-            name: m.name,
-            category: m.category,
-            mapLayer: m.mapLayer,
-            xPercent: m.xPercent,
-            yPercent: m.yPercent,
-            distanceLabel: m.distanceLabel,
-            travelMinutes: m.travelMinutes,
-            description: m.description,
-          },
-        });
-        seededCount++;
-      }
-    }
-
-    // 6. Seed Site Settings
-    const settings = await prisma.siteSettings.findUnique({
+    const existingSettings = await prisma.siteSettings.findUnique({
       where: { id: 'siteConfig' },
     });
-    if (!settings) {
+
+    let shouldSeedCollections = !existingSettings || forceCollections;
+
+    if (existingSettings && !existingSettings.initialSeedDone && !forceCollections) {
+      const totalExisting =
+        (await prisma.unit.count()) +
+        (await prisma.galleryItem.count()) +
+        (await prisma.article.count()) +
+        (await prisma.faqItem.count()) +
+        (await prisma.mapPoint.count());
+      if (totalExisting > 0) {
+        await prisma.siteSettings.update({
+          where: { id: 'siteConfig' },
+          data: { initialSeedDone: true },
+        });
+        shouldSeedCollections = false;
+      } else {
+        shouldSeedCollections = true;
+      }
+    }
+
+    if (shouldSeedCollections) {
+      // 1. Seed Units
+      const unitCount = await prisma.unit.count();
+      if (unitCount === 0) {
+        for (const u of DEFAULT_UNITS) {
+          await prisma.unit.create({
+            data: {
+              id: u.id,
+              name: u.name,
+              cluster: u.cluster,
+              typeLabel: u.typeLabel,
+              priceIdr: u.priceIdr,
+              landAreaSqm: u.landAreaSqm,
+              buildingAreaSqm: u.buildingAreaSqm,
+              bedrooms: u.bedrooms,
+              bathrooms: u.bathrooms,
+              carports: u.carports,
+              status: u.status,
+              heroImage: u.heroImage,
+              galleryImages: u.galleryImages,
+              description: (u.description || '').trim(),
+              highlights: u.highlights,
+              virtualTourRooms: u.virtualTourRooms as unknown as object,
+              featured: u.featured,
+            },
+          });
+          seededCount++;
+        }
+      }
+
+      // 2. Seed Gallery
+      const galleryCount = await prisma.galleryItem.count();
+      if (galleryCount === 0) {
+        for (const g of DEFAULT_GALLERY_ITEMS) {
+          await prisma.galleryItem.create({
+            data: {
+              id: g.id,
+              title: g.title,
+              category: g.category,
+              imageUrl: g.imageUrl,
+              caption: g.caption,
+              unitRefId: g.unitRefId || null,
+              order: g.order,
+            },
+          });
+          seededCount++;
+        }
+      }
+
+      // 3. Seed Articles
+      const articleCount = await prisma.article.count();
+      if (articleCount === 0) {
+        for (const a of DEFAULT_ARTICLES) {
+          await prisma.article.create({
+            data: {
+              id: a.id,
+              title: a.title,
+              category: a.category,
+              excerpt: a.excerpt,
+              content: a.content,
+              coverImage: a.coverImage,
+              authorName: a.authorName,
+              readTimeMinutes: a.readTimeMinutes,
+              published: a.published,
+            },
+          });
+          seededCount++;
+        }
+      }
+
+      // 4. Seed FAQs
+      const faqCount = await prisma.faqItem.count();
+      if (faqCount === 0) {
+        for (const f of DEFAULT_FAQS) {
+          await prisma.faqItem.create({
+            data: {
+              id: f.id,
+              question: f.question,
+              answer: f.answer,
+              category: f.category,
+              ctaType: f.ctaType,
+              ctaLabel: f.ctaLabel || null,
+              order: f.order,
+              published: f.published,
+            },
+          });
+          seededCount++;
+        }
+      }
+
+      // 5. Seed Map Points
+      const mapPointCount = await prisma.mapPoint.count();
+      if (mapPointCount === 0) {
+        for (const m of DEFAULT_MAP_POINTS) {
+          await prisma.mapPoint.create({
+            data: {
+              id: m.id,
+              name: m.name,
+              category: m.category,
+              mapLayer: m.mapLayer,
+              xPercent: m.xPercent,
+              yPercent: m.yPercent,
+              distanceLabel: m.distanceLabel,
+              travelMinutes: m.travelMinutes,
+              description: m.description,
+            },
+          });
+          seededCount++;
+        }
+      }
+    }
+
+    // 6. Seed or Mark Site Settings
+    if (!existingSettings) {
       await prisma.siteSettings.create({
         data: {
           id: 'siteConfig',
@@ -282,9 +422,15 @@ export async function seedDatabaseIfNeeded(): Promise<number> {
           unitsDeliveredLabel: DEFAULT_SITE_SETTINGS.unitsDeliveredLabel,
           masterplanAreaLabel: DEFAULT_SITE_SETTINGS.masterplanAreaLabel,
           greenSpaceLabel: DEFAULT_SITE_SETTINGS.greenSpaceLabel,
+          initialSeedDone: true,
         },
       });
       seededCount++;
+    } else if (!existingSettings.initialSeedDone && shouldSeedCollections) {
+      await prisma.siteSettings.update({
+        where: { id: 'siteConfig' },
+        data: { initialSeedDone: true },
+      });
     }
 
     // 7. Seed Primary Admin User ONLY when ADMIN_INITIAL_PASSWORD is provided in env
@@ -355,8 +501,12 @@ export function createApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
-  // Ensure serverless cold starts initialize NeonDB and seed defaults before API handlers run
-  app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+  // Prevent browser/CDN caching and ensure NeonDB is initialized before API handlers run
+  app.use('/api', async (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
     try {
       await ensureDatabaseInitialized();
       next();
@@ -443,6 +593,7 @@ export function createApiApp(): Express {
           department: created.department ?? 'Manajemen Utama',
         };
         const token = signAuthToken(profile);
+        setSessionCookie(req, res, token);
         return res.json({ user: profile, token });
       }
 
@@ -473,6 +624,7 @@ export function createApiApp(): Express {
         department: fallbackAdmin.department,
       };
       const token = signAuthToken(profile);
+      setSessionCookie(req, res, token);
       return res.json({ user: profile, token });
     } catch (err) {
       console.error('Setup error:', err);
@@ -514,6 +666,7 @@ export function createApiApp(): Express {
           department: user.department ?? undefined,
         };
         const token = signAuthToken(profile);
+        setSessionCookie(req, res, token);
         return res.json({ user: profile, token });
       }
 
@@ -529,6 +682,7 @@ export function createApiApp(): Express {
           department: 'Manajemen Utama',
         };
         const token = signAuthToken(profile);
+        setSessionCookie(req, res, token);
         return res.json({ user: profile, token });
       }
 
@@ -544,6 +698,7 @@ export function createApiApp(): Express {
             department: fallbackAdmin.department,
           };
           const token = signAuthToken(profile);
+          setSessionCookie(req, res, token);
           return res.json({ user: profile, token });
         }
       }
@@ -555,13 +710,19 @@ export function createApiApp(): Express {
     }
   });
 
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    return res.json({ success: true });
+  });
+
   app.get('/api/auth/me', requireAuth(), async (req: AuthRequest, res: Response) => {
     const authUser = req.authUser!;
     const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
+    if (prisma && isDatabaseReady() && authUser.uid !== 'env-admin') {
       try {
         const user = await prisma.user.findUnique({ where: { uid: authUser.uid } });
         if (!user || user.status !== 'aktif') {
+          clearSessionCookie(req, res);
           return res.status(401).json({ error: 'Akun tidak ditemukan atau nonaktif.' });
         }
         return res.json({
@@ -637,8 +798,10 @@ export function createApiApp(): Express {
     const prisma = getPrismaClient();
     if (prisma && isDatabaseReady()) {
       try {
-        const units = await prisma.unit.findMany();
-        return res.json(units.length > 0 ? units : DEFAULT_UNITS);
+        const units = await prisma.unit.findMany({
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        });
+        return res.json(units);
       } catch (err) {
         handleDbReadError('GET /api/units', err);
       }
@@ -702,8 +865,10 @@ export function createApiApp(): Express {
     const prisma = getPrismaClient();
     if (prisma && isDatabaseReady()) {
       try {
-        const items = await prisma.galleryItem.findMany({ orderBy: { order: 'asc' } });
-        return res.json(items.length > 0 ? items : DEFAULT_GALLERY_ITEMS);
+        const items = await prisma.galleryItem.findMany({
+          orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+        });
+        return res.json(items);
       } catch (err) {
         handleDbReadError('GET /api/gallery', err);
       }
@@ -754,21 +919,20 @@ export function createApiApp(): Express {
 
   // --- Articles API ---
   app.get('/api/articles', async (req: Request, res: Response) => {
-    const authUser = extractBearerUser(req);
-    const includeDrafts = Boolean(authUser && (authUser.role === 'admin' || authUser.role === 'staf'));
+    const includeDrafts = await canIncludeDrafts(req);
     const prisma = getPrismaClient();
     if (prisma && isDatabaseReady()) {
       try {
         const articles = await prisma.article.findMany({
           where: includeDrafts ? undefined : { published: true },
-          orderBy: { publishedAt: 'desc' },
+          orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
         });
-        return res.json(articles.length > 0 ? articles : DEFAULT_ARTICLES);
+        return res.json(articles);
       } catch (err) {
         handleDbReadError('GET /api/articles', err);
       }
     }
-    return res.json(DEFAULT_ARTICLES);
+    return res.json(includeDrafts ? DEFAULT_ARTICLES : DEFAULT_ARTICLES.filter((a) => a.published));
   });
 
   app.post('/api/articles', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -816,21 +980,20 @@ export function createApiApp(): Express {
 
   // --- FAQs API ---
   app.get('/api/faqs', async (req: Request, res: Response) => {
-    const authUser = extractBearerUser(req);
-    const includeDrafts = Boolean(authUser && (authUser.role === 'admin' || authUser.role === 'staf'));
+    const includeDrafts = await canIncludeDrafts(req);
     const prisma = getPrismaClient();
     if (prisma && isDatabaseReady()) {
       try {
         const faqs = await prisma.faqItem.findMany({
           where: includeDrafts ? undefined : { published: true },
-          orderBy: { order: 'asc' },
+          orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
         });
-        return res.json(faqs.length > 0 ? faqs : DEFAULT_FAQS);
+        return res.json(faqs);
       } catch (err) {
         handleDbReadError('GET /api/faqs', err);
       }
     }
-    return res.json(DEFAULT_FAQS);
+    return res.json(includeDrafts ? DEFAULT_FAQS : DEFAULT_FAQS.filter((f) => f.published));
   });
 
   app.post('/api/faqs', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -880,8 +1043,10 @@ export function createApiApp(): Express {
     const prisma = getPrismaClient();
     if (prisma && isDatabaseReady()) {
       try {
-        const points = await prisma.mapPoint.findMany();
-        return res.json(points.length > 0 ? points : DEFAULT_MAP_POINTS);
+        const points = await prisma.mapPoint.findMany({
+          orderBy: [{ mapLayer: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+        });
+        return res.json(points);
       } catch (err) {
         handleDbReadError('GET /api/mapPoints', err);
       }
@@ -982,6 +1147,7 @@ export function createApiApp(): Express {
         unitsDeliveredLabel: String(d.unitsDeliveredLabel || DEFAULT_SITE_SETTINGS.unitsDeliveredLabel),
         masterplanAreaLabel: String(d.masterplanAreaLabel || DEFAULT_SITE_SETTINGS.masterplanAreaLabel),
         greenSpaceLabel: String(d.greenSpaceLabel || DEFAULT_SITE_SETTINGS.greenSpaceLabel),
+        initialSeedDone: true,
       };
       const settings = await prisma.siteSettings.upsert({
         where: { id: 'siteConfig' },
@@ -1165,7 +1331,7 @@ export function createApiApp(): Express {
     }
   });
 
-  // --- On-Demand Seed Endpoint ---
+  // --- On-Demand Seed & Brand Sync Endpoints ---
   app.post('/api/seed', requireAuth(['admin']), async (_req: Request, res: Response) => {
     const connected = isDatabaseReady() || (await connectDatabase());
     if (!connected) {
@@ -1173,8 +1339,84 @@ export function createApiApp(): Express {
         error: 'Database NeonDB belum terhubung. Periksa DATABASE_URL.',
       });
     }
-    const seededCount = await seedDatabaseIfNeeded();
+    const seededCount = await seedDatabaseIfNeeded(true);
     return res.json({ seededCount });
+  });
+
+  app.post('/api/brand-sync', requireAuth(['admin']), async (_req: Request, res: Response) => {
+    try {
+      const prisma = getPrismaClient();
+      if (!prisma || !isDatabaseReady()) {
+        return res.status(503).json({ error: 'Database NeonDB belum terhubung.' });
+      }
+      let updatedCount = 0;
+      const normalizedKpr = normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings);
+      const settingsPayload = {
+        developerName: DEFAULT_SITE_SETTINGS.developerName,
+        logoUrl: DEFAULT_SITE_SETTINGS.logoUrl || null,
+        tagline: DEFAULT_SITE_SETTINGS.tagline,
+        heroHeadline: DEFAULT_SITE_SETTINGS.heroHeadline,
+        heroSubheadline: DEFAULT_SITE_SETTINGS.heroSubheadline,
+        officeAddress: DEFAULT_SITE_SETTINGS.officeAddress,
+        whatsappNumber: DEFAULT_SITE_SETTINGS.whatsappNumber,
+        marketingContacts: (DEFAULT_SITE_SETTINGS.marketingContacts ?? []) as unknown as object,
+        kprSettings: normalizedKpr as unknown as object,
+        contactEmail: DEFAULT_SITE_SETTINGS.contactEmail,
+        operatingHours: DEFAULT_SITE_SETTINGS.operatingHours,
+        mapsExternalUrl: DEFAULT_SITE_SETTINGS.mapsExternalUrl,
+        unitsDeliveredLabel: DEFAULT_SITE_SETTINGS.unitsDeliveredLabel,
+        masterplanAreaLabel: DEFAULT_SITE_SETTINGS.masterplanAreaLabel,
+        greenSpaceLabel: DEFAULT_SITE_SETTINGS.greenSpaceLabel,
+        initialSeedDone: true,
+      };
+      const settings = await prisma.siteSettings.upsert({
+        where: { id: 'siteConfig' },
+        update: settingsPayload,
+        create: { id: 'siteConfig', ...settingsPayload },
+      });
+      updatedCount++;
+
+      for (const m of DEFAULT_MAP_POINTS) {
+        await prisma.mapPoint.upsert({
+          where: { id: m.id },
+          update: {
+            name: m.name,
+            category: m.category,
+            mapLayer: m.mapLayer,
+            xPercent: m.xPercent,
+            yPercent: m.yPercent,
+            distanceLabel: m.distanceLabel,
+            travelMinutes: m.travelMinutes,
+            description: m.description,
+          },
+          create: {
+            id: m.id,
+            name: m.name,
+            category: m.category,
+            mapLayer: m.mapLayer,
+            xPercent: m.xPercent,
+            yPercent: m.yPercent,
+            distanceLabel: m.distanceLabel,
+            travelMinutes: m.travelMinutes,
+            description: m.description,
+          },
+        });
+        updatedCount++;
+      }
+
+      return res.json({
+        updatedCount,
+        settings: {
+          ...settings,
+          kprSettings: normalizeKprSettings(
+            settings.kprSettings as Partial<KprSettings> | null | undefined,
+          ),
+        },
+      });
+    } catch (err) {
+      console.error('Error syncing Salatiga brand defaults:', err);
+      return res.status(500).json({ error: 'Gagal menyinkronkan data default Salatiga.' });
+    }
   });
 
   // Explicit JSON 404 & Error Guards for /api/* so API paths never fall through to SPA HTML

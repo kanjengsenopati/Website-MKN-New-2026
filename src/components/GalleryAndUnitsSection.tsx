@@ -70,8 +70,13 @@ export function GalleryAndUnitsSection({
 
   const [statusFilter, setStatusFilter] = useState<'Semua' | UnitStatus>('Semua');
   const [clusterFilter, setClusterFilter] = useState<string>('Semua');
-  const [selectedUnit, setSelectedUnit] = useState<Unit | null>(null);
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [activeUnitPhotoIdx, setActiveUnitPhotoIdx] = useState<number>(0);
+
+  const selectedUnit = useMemo(() => {
+    if (!selectedUnitId) return null;
+    return units.find((u) => u.id === selectedUnitId) ?? null;
+  }, [units, selectedUnitId]);
 
   // KPR Simulator state inside detail modal (seeded & synced with admin settings)
   const [dpPercent, setDpPercent] = useState<number>(() => effectiveKpr.defaultDpPercent);
@@ -113,7 +118,7 @@ export function GalleryAndUnitsSection({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setSelectedUnit(null);
+        setSelectedUnitId(null);
         setLightboxIndex(null);
       } else if (lightboxIndex !== null && filteredGallery.length > 0) {
         if (e.key === 'ArrowRight') {
@@ -218,7 +223,7 @@ export function GalleryAndUnitsSection({
                   <div>
                     <div
                       onClick={() => {
-                        setSelectedUnit(unit);
+                        setSelectedUnitId(unit.id);
                         setActiveUnitPhotoIdx(0);
                       }}
                       className="relative aspect-[4/3] bg-[#EFECE6] overflow-hidden cursor-pointer group"
@@ -347,7 +352,7 @@ export function GalleryAndUnitsSection({
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedUnit(unit);
+                        setSelectedUnitId(unit.id);
                         setActiveUnitPhotoIdx(0);
                       }}
                       className="px-4 py-2.5 bg-[#F2EFE9] text-[#1C1B18] border border-[#E3DDD3] text-xs font-semibold rounded-lg hover:bg-[#EAE4D8] transition-colors whitespace-nowrap cursor-pointer"
@@ -447,7 +452,7 @@ export function GalleryAndUnitsSection({
           aria-modal="true"
           aria-label={`Detail unit ${selectedUnit.name}`}
           className="fixed inset-0 z-50 bg-[#1C1B18]/75 flex items-center justify-center p-4 md:p-6 overflow-y-auto"
-          onClick={() => setSelectedUnit(null)}
+          onClick={() => setSelectedUnitId(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -469,7 +474,7 @@ export function GalleryAndUnitsSection({
               <button
                 type="button"
                 aria-label="Tutup detail unit"
-                onClick={() => setSelectedUnit(null)}
+                onClick={() => setSelectedUnitId(null)}
                 className="w-10 h-10 rounded-lg border border-[#E3DDD3] flex items-center justify-center text-[#1C1B18] hover:bg-[#F2EFE9] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -729,7 +734,7 @@ export function GalleryAndUnitsSection({
                       type="button"
                       onClick={() => {
                         const target = selectedUnit;
-                        setSelectedUnit(null);
+                        setSelectedUnitId(null);
                         onLaunchTour(target);
                       }}
                       className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] transition-colors cursor-pointer"
@@ -741,7 +746,7 @@ export function GalleryAndUnitsSection({
                       type="button"
                       onClick={() => {
                         const unitName = selectedUnit.name;
-                        setSelectedUnit(null);
+                        setSelectedUnitId(null);
                         onScheduleUnit(unitName);
                       }}
                       className="w-full px-4 py-3 bg-[#FAF8F4] text-[#1C1B18] border border-[#E3DDD3] text-xs font-semibold rounded-lg hover:bg-[#EAE4D8] transition-colors cursor-pointer"

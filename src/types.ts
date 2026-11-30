@@ -156,6 +156,7 @@ export interface SiteSettings {
   unitsDeliveredLabel: string;
   masterplanAreaLabel: string;
   greenSpaceLabel: string;
+  initialSeedDone?: boolean;
   updatedAt?: unknown;
 }
 

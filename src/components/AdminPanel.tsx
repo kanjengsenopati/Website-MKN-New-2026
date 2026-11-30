@@ -135,6 +135,46 @@ const TAB_LABELS: Record<AdminTab, string> = {
   settings: 'Peta & Pengaturan',
 };
 
+function normalizeSettingsForForm(s: SiteSettings): SiteSettings {
+  return {
+    developerName: s.developerName ?? '',
+    logoUrl: s.logoUrl ?? '',
+    tagline: s.tagline ?? '',
+    heroHeadline: s.heroHeadline ?? '',
+    heroSubheadline: s.heroSubheadline ?? '',
+    officeAddress: s.officeAddress ?? '',
+    whatsappNumber: s.whatsappNumber ?? '',
+    marketingContacts: (s.marketingContacts ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      whatsappNumber: c.whatsappNumber,
+    })),
+    kprSettings: normalizeKprSettings(s.kprSettings),
+    contactEmail: s.contactEmail ?? '',
+    operatingHours: s.operatingHours ?? '',
+    mapsExternalUrl: s.mapsExternalUrl ?? '',
+    unitsDeliveredLabel: s.unitsDeliveredLabel ?? '',
+    masterplanAreaLabel: s.masterplanAreaLabel ?? '',
+    greenSpaceLabel: s.greenSpaceLabel ?? '',
+  };
+}
+
+function serializeSettingsDraft(s: SiteSettings): string {
+  return JSON.stringify(normalizeSettingsForForm(s));
+}
+
+function cloneUnitForEdit(u: Unit): Unit {
+  return {
+    ...u,
+    galleryImages: [...u.galleryImages],
+    highlights: [...u.highlights],
+    virtualTourRooms: u.virtualTourRooms.map((r) => ({
+      ...r,
+      hotspots: r.hotspots.map((h) => ({ ...h })),
+    })),
+  };
+}
+
 export function AdminPanel({
   user,
   authReady,
@@ -188,20 +228,42 @@ export function AdminPanel({
   const [editingMapPoint, setEditingMapPoint] = useState<MapPoint | null>(null);
   const [isNewMapPoint, setIsNewMapPoint] = useState(false);
 
-  // Site Settings Form State
-  const [settingsForm, setSettingsForm] = useState<SiteSettings>(() => ({
-    ...settings,
-    marketingContacts: settings.marketingContacts ?? [],
-    kprSettings: normalizeKprSettings(settings.kprSettings),
-  }));
+  // Site Settings Form State (protected from background polling while dirty)
+  const normalizedIncomingSettings = useMemo(
+    () => normalizeSettingsForForm(settings),
+    [settings],
+  );
+  const incomingSettingsJson = useMemo(
+    () => JSON.stringify(normalizedIncomingSettings),
+    [normalizedIncomingSettings],
+  );
+
+  const [settingsForm, setSettingsForm] = useState<SiteSettings>(() =>
+    normalizeSettingsForForm(settings),
+  );
+  const [lastSyncedSettingsJson, setLastSyncedSettingsJson] = useState<string>(() =>
+    serializeSettingsDraft(settings),
+  );
+  const [hasRemoteSettingsUpdate, setHasRemoteSettingsUpdate] = useState(false);
+
+  const isSettingsDirty = useMemo(
+    () => serializeSettingsDraft(settingsForm) !== lastSyncedSettingsJson,
+    [settingsForm, lastSyncedSettingsJson],
+  );
 
   useEffect(() => {
-    setSettingsForm({
-      ...settings,
-      marketingContacts: settings.marketingContacts ?? [],
-      kprSettings: normalizeKprSettings(settings.kprSettings),
-    });
-  }, [settings]);
+    if (incomingSettingsJson === lastSyncedSettingsJson) {
+      setHasRemoteSettingsUpdate(false);
+      return;
+    }
+    if (!isSettingsDirty) {
+      setSettingsForm(normalizedIncomingSettings);
+      setLastSyncedSettingsJson(incomingSettingsJson);
+      setHasRemoteSettingsUpdate(false);
+    } else {
+      setHasRemoteSettingsUpdate(true);
+    }
+  }, [incomingSettingsJson, normalizedIncomingSettings, lastSyncedSettingsJson, isSettingsDirty]);
 
   const marketingContactsList: MarketingContact[] = settingsForm.marketingContacts ?? [];
   const kprForm: KprSettings = settingsForm.kprSettings ?? DEFAULT_KPR_SETTINGS;
@@ -915,7 +977,7 @@ export function AdminPanel({
                                   type="button"
                                   onClick={() => {
                                     setIsNewUnit(false);
-                                    setEditingUnit(u);
+                                    setEditingUnit(cloneUnitForEdit(u));
                                     setActiveTab('units');
                                   }}
                                   className="px-2.5 py-1 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
@@ -1084,8 +1146,10 @@ export function AdminPanel({
                         <td className="py-3.5 px-4">
                           <select
                             aria-label={`Ubah status ${inq.fullName}`}
+                            disabled={isBusy}
                             value={inq.status}
                             onChange={async (e) => {
+                              setIsBusy(true);
                               try {
                                 await updateInquiryStatus(
                                   inq.id,
@@ -1097,9 +1161,11 @@ export function AdminPanel({
                                   'err',
                                   err instanceof Error ? err.message : 'Gagal memperbarui status.',
                                 );
+                              } finally {
+                                setIsBusy(false);
                               }
                             }}
-                            className="px-2.5 py-1.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-lg text-xs font-medium"
+                            className="px-2.5 py-1.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-lg text-xs font-medium disabled:opacity-50"
                           >
                             {(['Baru', 'Dihubungi', 'Jadwal Survei', 'Selesai'] as const).map(
                               (opt) => (
@@ -1113,7 +1179,9 @@ export function AdminPanel({
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={async () => {
+                              setIsBusy(true);
                               try {
                                 await deleteInquiry(inq.id);
                                 notify('ok', 'Data pesan dihapus.');
@@ -1122,10 +1190,12 @@ export function AdminPanel({
                                   'err',
                                   err instanceof Error ? err.message : 'Gagal menghapus pesan.',
                                 );
+                              } finally {
+                                setIsBusy(false);
                               }
                             }}
                             aria-label="Hapus pesan"
-                            className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                            className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1591,7 +1661,7 @@ export function AdminPanel({
                           type="button"
                           onClick={() => {
                             setIsNewUnit(false);
-                            setEditingUnit(u);
+                            setEditingUnit(cloneUnitForEdit(u));
                           }}
                           className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
                         >
@@ -1599,18 +1669,25 @@ export function AdminPanel({
                         </button>
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={async () => {
+                            setIsBusy(true);
                             try {
                               await deleteUnit(u.id);
+                              if (editingUnit?.id === u.id) {
+                                setEditingUnit(null);
+                              }
                               notify('ok', `Unit ${u.name} dihapus.`);
                             } catch (err) {
                               notify(
                                 'err',
                                 err instanceof Error ? err.message : 'Gagal menghapus unit.',
                               );
+                            } finally {
+                              setIsBusy(false);
                             }
                           }}
-                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1767,7 +1844,7 @@ export function AdminPanel({
                       type="button"
                       onClick={() => {
                         setIsNewGallery(false);
-                        setEditingGallery(item);
+                        setEditingGallery({ ...item });
                       }}
                       className="px-3 py-1.5 text-xs font-medium bg-[#F2EFE9] rounded-lg cursor-pointer"
                     >
@@ -1775,11 +1852,25 @@ export function AdminPanel({
                     </button>
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={async () => {
-                        await deleteGalleryItem(item.id);
-                        notify('ok', 'Foto galeri dihapus.');
+                        setIsBusy(true);
+                        try {
+                          await deleteGalleryItem(item.id);
+                          if (editingGallery?.id === item.id) {
+                            setEditingGallery(null);
+                          }
+                          notify('ok', 'Foto galeri dihapus.');
+                        } catch (err) {
+                          notify(
+                            'err',
+                            err instanceof Error ? err.message : 'Gagal menghapus foto galeri.',
+                          );
+                        } finally {
+                          setIsBusy(false);
+                        }
                       }}
-                      className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer"
+                      className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -1999,7 +2090,7 @@ export function AdminPanel({
                           type="button"
                           onClick={() => {
                             setIsNewArticle(false);
-                            setEditingArticle(art);
+                            setEditingArticle({ ...art });
                           }}
                           className="px-3 py-1.5 bg-[#F2EFE9] rounded-lg font-medium cursor-pointer"
                         >
@@ -2007,11 +2098,25 @@ export function AdminPanel({
                         </button>
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={async () => {
-                            await deleteArticle(art.id);
-                            notify('ok', 'Artikel dihapus.');
+                            setIsBusy(true);
+                            try {
+                              await deleteArticle(art.id);
+                              if (editingArticle?.id === art.id) {
+                                setEditingArticle(null);
+                              }
+                              notify('ok', 'Artikel dihapus.');
+                            } catch (err) {
+                              notify(
+                                'err',
+                                err instanceof Error ? err.message : 'Gagal menghapus artikel.',
+                              );
+                            } finally {
+                              setIsBusy(false);
+                            }
                           }}
-                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -2239,7 +2344,7 @@ export function AdminPanel({
                           type="button"
                           onClick={() => {
                             setIsNewFaq(false);
-                            setEditingFaq(faqItem);
+                            setEditingFaq({ ...faqItem });
                           }}
                           className="px-3 py-1.5 bg-[#F2EFE9] hover:bg-[#EAE4D8] rounded-lg font-medium cursor-pointer"
                         >
@@ -2247,19 +2352,26 @@ export function AdminPanel({
                         </button>
                         <button
                           type="button"
+                          disabled={isBusy}
                           aria-label={`Hapus ${faqItem.question}`}
                           onClick={async () => {
+                            setIsBusy(true);
                             try {
                               await deleteFaq(faqItem.id);
+                              if (editingFaq?.id === faqItem.id) {
+                                setEditingFaq(null);
+                              }
                               notify('ok', 'Pertanyaan FAQ dihapus.');
                             } catch (err) {
                               notify(
                                 'err',
                                 err instanceof Error ? err.message : 'Gagal menghapus FAQ.',
                               );
+                            } finally {
+                              setIsBusy(false);
                             }
                           }}
-                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg cursor-pointer inline-flex align-middle"
+                          className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -2311,11 +2423,16 @@ export function AdminPanel({
                     onClick={async () => {
                       setIsBusy(true);
                       try {
-                        const { updatedCount } = await applySalatigaBrandSyncToFirestore();
-                        setSettingsForm(DEFAULT_SITE_SETTINGS);
+                        const result = await applySalatigaBrandSyncToFirestore();
+                        const syncedSettings = normalizeSettingsForForm(
+                          result.settings ?? DEFAULT_SITE_SETTINGS,
+                        );
+                        setSettingsForm(syncedSettings);
+                        setLastSyncedSettingsJson(JSON.stringify(syncedSettings));
+                        setHasRemoteSettingsUpdate(false);
                         notify(
                           'ok',
-                          `Berhasil menyinkronkan ${updatedCount} data profil Kemala Nawasena Residence, peta Salatiga, artikel, dan FAQ ke Firestore.`,
+                          `Berhasil menyinkronkan ${result.updatedCount} data profil Kemala Nawasena Residence & titik peta Salatiga ke database.`,
                         );
                       } catch (err) {
                         notify(
@@ -2329,17 +2446,43 @@ export function AdminPanel({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg hover:bg-[#7D5530] disabled:opacity-50 cursor-pointer"
                   >
                     <Database className="w-3.5 h-3.5" />
-                    <span>Sinkronkan Data Salatiga ke Firestore</span>
+                    <span>Sinkronkan Data Salatiga ke Database</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSettingsForm(DEFAULT_SITE_SETTINGS)}
+                    onClick={() => {
+                      setSettingsForm(normalizeSettingsForForm(DEFAULT_SITE_SETTINGS));
+                      notify(
+                        'ok',
+                        'Nilai bawaan dimuat ke form. Klik Simpan Pengaturan Situs untuk menyimpan ke database.',
+                      );
+                    }}
                     className="px-3 py-2 text-xs font-medium text-[#666159] hover:text-[#1C1B18] bg-[#F2EFE9] rounded-lg cursor-pointer"
                   >
                     Reset Default
                   </button>
                 </div>
               </div>
+
+              {hasRemoteSettingsUpdate && (
+                <div className="p-3.5 bg-[#FFF8EB] border border-[#E7C68E] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#6B4A12]">
+                  <span>
+                    Ada perubahan pengaturan terbaru di server. Simpan perubahan Anda untuk menimpa,
+                    atau muat ulang versi server.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsForm(normalizedIncomingSettings);
+                      setLastSyncedSettingsJson(incomingSettingsJson);
+                      setHasRemoteSettingsUpdate(false);
+                    }}
+                    className="px-3 py-1.5 bg-white border border-[#D8B474] rounded-lg font-semibold text-[#1C1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Muat Data Terbaru
+                  </button>
+                </div>
+              )}
 
               <AdminImageField
                 label="Logo Header Website (Opsional)"
@@ -2836,7 +2979,17 @@ export function AdminPanel({
                 </div>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                <div className="text-xs">
+                  {isSettingsDirty ? (
+                    <span className="font-medium text-[#B4690E]">
+                      Perubahan belum disimpan — pengisian Anda dilindungi dari sinkronisasi latar
+                      belakang.
+                    </span>
+                  ) : (
+                    <span className="text-[#666159]">Pengaturan tersinkron dengan database.</span>
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={isBusy || isImageProcessing}
@@ -2886,13 +3039,17 @@ export function AdminPanel({
                     }
 
                     const payloadToSave: SiteSettings = {
-                      ...settingsForm,
+                      ...normalizeSettingsForForm(settingsForm),
                       kprSettings: normalizeKprSettings(kprForm),
                     };
 
                     setIsBusy(true);
                     try {
-                      await saveSiteSettings(payloadToSave);
+                      const saved = await saveSiteSettings(payloadToSave);
+                      const normalizedSaved = normalizeSettingsForForm(saved);
+                      setSettingsForm(normalizedSaved);
+                      setLastSyncedSettingsJson(JSON.stringify(normalizedSaved));
+                      setHasRemoteSettingsUpdate(false);
                       notify(
                         'ok',
                         'Pengaturan situs, kontak marketing, dan suku bunga KPR berhasil disimpan.',
@@ -2903,7 +3060,7 @@ export function AdminPanel({
                       setIsBusy(false);
                     }
                   }}
-                  className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
                 >
                   {isImageProcessing ? 'Mengoptimalkan Logo...' : 'Simpan Pengaturan Situs'}
                 </button>
@@ -3061,16 +3218,27 @@ export function AdminPanel({
                     </button>
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={async () => {
                         if (!editingMapPoint.name.trim() || !editingMapPoint.description.trim()) {
                           notify('err', 'Nama lokasi dan deskripsi wajib diisi.');
                           return;
                         }
-                        await saveMapPoint(editingMapPoint, isNewMapPoint);
-                        notify('ok', 'Titik peta disimpan.');
-                        setEditingMapPoint(null);
+                        setIsBusy(true);
+                        try {
+                          await saveMapPoint(editingMapPoint, isNewMapPoint);
+                          notify('ok', 'Titik peta disimpan.');
+                          setEditingMapPoint(null);
+                        } catch (err) {
+                          notify(
+                            'err',
+                            err instanceof Error ? err.message : 'Gagal menyimpan titik peta.',
+                          );
+                        } finally {
+                          setIsBusy(false);
+                        }
                       }}
-                      className="px-4 py-1.5 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg cursor-pointer"
+                      className="px-4 py-1.5 text-xs font-semibold bg-[#9A6B3F] text-white rounded-lg disabled:opacity-50 cursor-pointer"
                     >
                       Simpan Titik
                     </button>
@@ -3105,7 +3273,7 @@ export function AdminPanel({
                             type="button"
                             onClick={() => {
                               setIsNewMapPoint(false);
-                              setEditingMapPoint(mp);
+                              setEditingMapPoint({ ...mp });
                             }}
                             className="px-2.5 py-1 bg-[#F2EFE9] rounded-md cursor-pointer"
                           >
@@ -3113,11 +3281,25 @@ export function AdminPanel({
                           </button>
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={async () => {
-                              await deleteMapPoint(mp.id);
-                              notify('ok', 'Titik peta dihapus.');
+                              setIsBusy(true);
+                              try {
+                                await deleteMapPoint(mp.id);
+                                if (editingMapPoint?.id === mp.id) {
+                                  setEditingMapPoint(null);
+                                }
+                                notify('ok', 'Titik peta dihapus.');
+                              } catch (err) {
+                                notify(
+                                  'err',
+                                  err instanceof Error ? err.message : 'Gagal menghapus titik peta.',
+                                );
+                              } finally {
+                                setIsBusy(false);
+                              }
                             }}
-                            className="p-1 text-[#B42318] hover:bg-[#FCECEB] rounded-md cursor-pointer inline-flex align-middle"
+                            className="p-1 text-[#B42318] hover:bg-[#FCECEB] rounded-md disabled:opacity-50 cursor-pointer inline-flex align-middle"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

@@ -151,9 +151,11 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
       "unitsDeliveredLabel" TEXT NOT NULL,
       "masterplanAreaLabel" TEXT NOT NULL,
       "greenSpaceLabel" TEXT NOT NULL,
+      "initialSeedDone" BOOLEAN NOT NULL DEFAULT false,
       "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
     `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "kprSettings" JSONB`,
+    `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "initialSeedDone" BOOLEAN NOT NULL DEFAULT false`,
     `CREATE TABLE IF NOT EXISTS "Inquiry" (
       "id" TEXT NOT NULL PRIMARY KEY,
       "fullName" TEXT NOT NULL,

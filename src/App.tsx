@@ -20,7 +20,8 @@ import {
   IMG_HERO,
 } from './data/seedData';
 import {
-  setAuthToken,
+  logoutUser,
+  restoreSession,
   subscribeAllUserProfiles,
   subscribeArticles,
   subscribeFaqs,
@@ -54,16 +55,16 @@ function MainApplication() {
     isAdminRoute() ? 'admin' : 'public',
   );
 
-  // Auth & Role State (in-memory session; Bearer token held in apiService memory)
+  // Auth & Role State (restored via HttpOnly signed cookie on reload)
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [authReady] = useState<boolean>(true);
+  const [authReady, setAuthReady] = useState<boolean>(false);
 
-  // Database Collections State
-  const [fsUnits, setFsUnits] = useState<Unit[]>([]);
-  const [fsGallery, setFsGallery] = useState<GalleryItem[]>([]);
-  const [fsArticles, setFsArticles] = useState<Article[]>([]);
-  const [fsFaqs, setFsFaqs] = useState<FaqItem[]>([]);
-  const [fsMapPoints, setFsMapPoints] = useState<MapPoint[]>([]);
+  // Database Collections State (null = loading initial fetch; [] = intentionally emptied in DB)
+  const [fsUnits, setFsUnits] = useState<Unit[] | null>(null);
+  const [fsGallery, setFsGallery] = useState<GalleryItem[] | null>(null);
+  const [fsArticles, setFsArticles] = useState<Article[] | null>(null);
+  const [fsFaqs, setFsFaqs] = useState<FaqItem[] | null>(null);
+  const [fsMapPoints, setFsMapPoints] = useState<MapPoint[] | null>(null);
   const [fsSettings, setFsSettings] = useState<SiteSettings | null>(null);
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
@@ -71,7 +72,7 @@ function MainApplication() {
   // Interactive UI State
   const [inlineTourUnitId, setInlineTourUnitId] = useState<string>(DEFAULT_UNITS[0].id);
   const [modalTourState, setModalTourState] = useState<{
-    unit: Unit;
+    unitId: string;
     roomId?: string;
   } | null>(null);
   const [preselectedContactUnit, setPreselectedContactUnit] = useState<string | undefined>(
@@ -90,6 +91,25 @@ function MainApplication() {
     };
   }, []);
 
+  // Restore signed HttpOnly cookie session on browser refresh
+  useEffect(() => {
+    let mounted = true;
+    restoreSession()
+      .then((profile) => {
+        if (mounted && profile) {
+          setUserProfile(profile);
+        }
+      })
+      .finally(() => {
+        if (mounted) {
+          setAuthReady(true);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const isBootstrapAdminVerified = useMemo(() => {
     return Boolean(userProfile && userProfile.status === 'aktif' && userProfile.role === 'admin');
   }, [userProfile]);
@@ -102,7 +122,9 @@ function MainApplication() {
     return null;
   }, [userProfile]);
 
-  // Public real-time Firestore subscriptions
+  const isStaffOrAdmin = effectiveRole === 'admin' || effectiveRole === 'staf';
+
+  // Public real-time subscriptions
   useEffect(() => {
     const unsubUnits = subscribeUnits(setFsUnits);
     const unsubGallery = subscribeGallery(setFsGallery);
@@ -116,17 +138,17 @@ function MainApplication() {
     };
   }, []);
 
-  // Articles & FAQs subscription (drafts included only when bootstrap admin is authenticated & verified)
+  // Articles & FAQs subscription (drafts included for both authenticated admin and staf)
   useEffect(() => {
-    const unsubArticles = subscribeArticles(isBootstrapAdminVerified, setFsArticles);
-    const unsubFaqs = subscribeFaqs(isBootstrapAdminVerified, setFsFaqs);
+    const unsubArticles = subscribeArticles(isStaffOrAdmin, setFsArticles);
+    const unsubFaqs = subscribeFaqs(isStaffOrAdmin, setFsFaqs);
     return () => {
       unsubArticles();
       unsubFaqs();
     };
-  }, [isBootstrapAdminVerified]);
+  }, [isStaffOrAdmin]);
 
-  // Protected Bootstrap Admin-only list subscriptions (inquiries & full users directory)
+  // Protected Admin-only list subscriptions (inquiries & full users directory)
   useEffect(() => {
     if (!isBootstrapAdminVerified) {
       setInquiries([]);
@@ -141,27 +163,12 @@ function MainApplication() {
     };
   }, [isBootstrapAdminVerified]);
 
-  // Use Firestore data if populated, else graceful curated showcase defaults
-  const units = useMemo(
-    () => (fsUnits.length > 0 ? fsUnits : DEFAULT_UNITS),
-    [fsUnits],
-  );
-  const galleryItems = useMemo(
-    () => (fsGallery.length > 0 ? fsGallery : DEFAULT_GALLERY_ITEMS),
-    [fsGallery],
-  );
-  const articles = useMemo(
-    () => (fsArticles.length > 0 ? fsArticles : DEFAULT_ARTICLES),
-    [fsArticles],
-  );
-  const faqs = useMemo(
-    () => (fsFaqs.length > 0 ? fsFaqs : DEFAULT_FAQS),
-    [fsFaqs],
-  );
-  const mapPoints = useMemo(
-    () => (fsMapPoints.length > 0 ? fsMapPoints : DEFAULT_MAP_POINTS),
-    [fsMapPoints],
-  );
+  // Use DB data once loaded (preserving empty arrays if admin intentionally cleared a list)
+  const units = useMemo(() => fsUnits ?? DEFAULT_UNITS, [fsUnits]);
+  const galleryItems = useMemo(() => fsGallery ?? DEFAULT_GALLERY_ITEMS, [fsGallery]);
+  const articles = useMemo(() => fsArticles ?? DEFAULT_ARTICLES, [fsArticles]);
+  const faqs = useMemo(() => fsFaqs ?? DEFAULT_FAQS, [fsFaqs]);
+  const mapPoints = useMemo(() => fsMapPoints ?? DEFAULT_MAP_POINTS, [fsMapPoints]);
   const settings = useMemo(() => {
     if (!fsSettings) {
       return {
@@ -182,7 +189,12 @@ function MainApplication() {
     };
   }, [fsSettings]);
 
-  const isFirestoreSeeded = fsUnits.length > 0 && fsSettings !== null && fsFaqs.length > 0;
+  const isFirestoreSeeded = fsSettings === null ? true : Boolean(fsSettings.initialSeedDone);
+
+  const activeModalTourUnit = useMemo(() => {
+    if (!modalTourState) return null;
+    return units.find((u) => u.id === modalTourState.unitId) || null;
+  }, [units, modalTourState]);
 
   const inlineTourUnit = useMemo(() => {
     return units.find((u) => u.id === inlineTourUnitId) || units[0];
@@ -246,8 +258,10 @@ function MainApplication() {
             setUserProfile(profile);
           }}
           onLogout={() => {
-            setAuthToken(null);
+            void logoutUser();
             setUserProfile(null);
+            setInquiries([]);
+            setAllUsers([]);
           }}
         />
       ) : (
@@ -341,7 +355,7 @@ function MainApplication() {
             marketingContacts={settings.marketingContacts ?? []}
             developerName={settings.developerName}
             kprSettings={settings.kprSettings}
-            onLaunchTour={(unit, roomId) => setModalTourState({ unit, roomId })}
+            onLaunchTour={(unit, roomId) => setModalTourState({ unitId: unit.id, roomId })}
             onScheduleUnit={handleScheduleUnit}
           />
 
@@ -387,7 +401,7 @@ function MainApplication() {
               {inlineTourUnit && (
                 <VirtualTour360Viewer
                   unit={inlineTourUnit}
-                  onToggleFullscreen={() => setModalTourState({ unit: inlineTourUnit })}
+                  onToggleFullscreen={() => setModalTourState({ unitId: inlineTourUnit.id })}
                   onRequestSchedule={handleScheduleUnit}
                 />
               )}
@@ -497,15 +511,15 @@ function MainApplication() {
       )}
 
       {/* Fullscreen 360° Tour Modal */}
-      {modalTourState && (
+      {activeModalTourUnit && modalTourState && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Tur 360 ${modalTourState.unit.name}`}
+          aria-label={`Tur 360 ${activeModalTourUnit.name}`}
           className="fixed inset-0 z-50 bg-[#1C1B18]"
         >
           <VirtualTour360Viewer
-            unit={modalTourState.unit}
+            unit={activeModalTourUnit}
             initialRoomId={modalTourState.roomId}
             isFullscreenModal
             onCloseModal={() => setModalTourState(null)}

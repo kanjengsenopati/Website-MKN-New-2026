@@ -108,6 +108,7 @@ model SiteSettings {
   unitsDeliveredLabel String
   masterplanAreaLabel String
   greenSpaceLabel     String
+  initialSeedDone     Boolean  @default(false)
   updatedAt           DateTime @updatedAt
 }
 
