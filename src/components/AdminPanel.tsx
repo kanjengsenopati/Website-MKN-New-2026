@@ -48,6 +48,7 @@ import {
   saveSiteSettings,
   saveUnit,
   seedInitialDatabase,
+  TOPIC_DISPLAY_LABELS,
   updateInquiryStatus,
   type SyncStatus,
 } from '../lib/apiService';
@@ -830,32 +831,65 @@ export function AdminPanel({
             </div>
           </div>
 
-          {(syncStatus.state === 'error' || syncStatus.state === 'degraded') && (
-            <div
-              role="alert"
-              className="mb-6 p-4 rounded-xl border bg-[#FCECEB] border-[#F2C6C2] text-[#B42318] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-            >
-              <div className="flex items-start gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">Sinkronisasi Database NeonDB Bermasalah</p>
-                  <p className="mt-0.5">
-                    {syncStatus.message ||
-                      'Koneksi ke database terputus. Perubahan data mungkin gagal disimpan sampai koneksi pulih.'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={isRetryingSync}
-                onClick={onRetrySync}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+          {(syncStatus.state === 'error' || syncStatus.state === 'degraded') && (() => {
+            const adminHasIssue =
+              syncStatus.adminStatus.state === 'error' ||
+              syncStatus.adminStatus.state === 'degraded';
+            const primaryScope = adminHasIssue ? syncStatus.adminStatus : syncStatus.publicStatus;
+            const affectedTopicLabels = [
+              ...syncStatus.adminStatus.failedTopics,
+              ...syncStatus.publicStatus.failedTopics,
+            ].map((t) => TOPIC_DISPLAY_LABELS[t]);
+            const checkedTimeLabel = primaryScope.lastCheckedAt
+              ? new Date(primaryScope.lastCheckedAt).toLocaleTimeString('id-ID', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })
+              : '-';
+
+            return (
+              <div
+                role="alert"
+                className="mb-6 p-4 rounded-xl border bg-[#FCECEB] border-[#F2C6C2] text-[#B42318] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{isRetryingSync ? 'Menghubungkan...' : 'Coba Sinkronkan Ulang'}</span>
-              </button>
-            </div>
-          )}
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      {adminHasIssue
+                        ? 'Sinkronisasi Data Admin (Prospek / Pengguna) Bermasalah'
+                        : 'Sinkronisasi Katalog Publik NeonDB Bermasalah'}
+                    </p>
+                    <p className="mt-0.5">
+                      {primaryScope.message ||
+                        syncStatus.message ||
+                        'Koneksi ke database terputus. Perubahan data mungkin gagal disimpan sampai koneksi pulih.'}
+                    </p>
+                    <p className="mt-1.5 font-mono tabular-nums text-[11px] text-[#8E1C13]">
+                      Kode: {primaryScope.errorCode || syncStatus.errorCode || 'DB_UNREACHABLE'}
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      HTTP: {primaryScope.httpStatus ?? syncStatus.httpStatus ?? '-'}
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      Terdampak:{' '}
+                      {affectedTopicLabels.length > 0 ? affectedTopicLabels.join(', ') : 'Database'}
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      Cek: {checkedTimeLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRetryingSync}
+                  onClick={onRetrySync}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#F2C6C2] rounded-lg font-semibold text-[#B42318] hover:bg-[#FAF8F4] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isRetryingSync ? 'Menghubungkan...' : 'Coba Sinkronkan Ulang'}</span>
+                </button>
+              </div>
+            );
+          })()}
 
           {statusNotice && (
             <div
@@ -978,6 +1012,63 @@ export function AdminPanel({
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* NeonDB Sync Diagnostic Strip */}
+              <div className="p-4 bg-white border border-[#E3DDD3] rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#1C1B18]">
+                    Diagnostik Sinkronisasi NeonDB PostgreSQL
+                  </p>
+                  <p className="mt-1 text-xs font-mono tabular-nums text-[#666159]">
+                    Status:{' '}
+                    <span
+                      className={
+                        syncStatus.state === 'synced'
+                          ? 'text-[#1E4F2C] font-semibold'
+                          : syncStatus.state === 'idle'
+                            ? 'text-[#666159] font-semibold'
+                            : 'text-[#B42318] font-semibold'
+                      }
+                    >
+                      {syncStatus.state === 'synced'
+                        ? 'Tersambung'
+                        : syncStatus.state === 'degraded'
+                          ? 'Mode Cadangan'
+                          : syncStatus.state === 'error'
+                            ? 'Gangguan Koneksi'
+                            : 'Menunggu Sinkronisasi'}
+                    </span>
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    Kode: {syncStatus.errorCode || 'OK'}
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    Publik: {syncStatus.publicStatus.errorCode || syncStatus.publicStatus.state}
+                    {isAdminRole && (
+                      <>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        Admin: {syncStatus.adminStatus.errorCode || syncStatus.adminStatus.state}
+                      </>
+                    )}
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    Cek:{' '}
+                    {syncStatus.lastCheckedAt
+                      ? new Date(syncStatus.lastCheckedAt).toLocaleTimeString('id-ID', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })
+                      : '-'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRetryingSync}
+                  onClick={onRetrySync}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F2EFE9] border border-[#E3DDD3] text-[#1C1B18] text-xs font-semibold rounded-xl hover:bg-[#FAF8F4] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer self-start md:self-auto"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#9A6B3F]" />
+                  <span>{isRetryingSync ? 'Memeriksa...' : 'Uji Koneksi DB'}</span>
+                </button>
               </div>
 
               {/* Two-Column Operational Overview */}

@@ -255,9 +255,15 @@ export function AdminAuthView({
                 <div className="p-3.5 bg-[#FCECEB] border border-[#F2C6C2] rounded-xl text-xs text-[#B42318] flex items-center justify-between gap-3">
                   <div className="flex items-start gap-2 min-w-0">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>
-                      {syncStatus.message || 'Koneksi ke database NeonDB sedang bermasalah.'}
-                    </span>
+                    <div className="min-w-0">
+                      <p>
+                        {syncStatus.message || 'Koneksi ke database NeonDB sedang bermasalah.'}
+                      </p>
+                      <p className="mt-1 font-mono tabular-nums text-[11px] text-[#8E1C13]">
+                        Kode: {syncStatus.errorCode || 'DB_UNREACHABLE'}
+                        {syncStatus.httpStatus ? ` · HTTP ${syncStatus.httpStatus}` : ''}
+                      </p>
+                    </div>
                   </div>
                   {onRetrySync && (
                     <button

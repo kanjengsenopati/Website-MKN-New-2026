@@ -11,14 +11,18 @@ import {
   DEFAULT_UNITS,
 } from '../data/seedData.ts';
 import { normalizeKprSettings, normalizeWhatsAppNumber } from '../lib/formatters.ts';
+import type { PrismaClient } from '@prisma/client';
 import {
+  classifyPrismaError,
   connectDatabase,
+  getDatabaseErrorCode,
   getDatabaseStatusReason,
   getPrismaClient,
   isDatabaseReady,
   isPrismaConnectionOrSchemaError,
   isPrismaNotFoundError,
   markDatabaseUnavailable,
+  type DbErrorCode,
 } from '../lib/prisma.ts';
 import {
   isBootstrapAdminEmail,
@@ -52,7 +56,7 @@ function resolveSessionSecret(): string {
 
 const SESSION_SECRET = resolveSessionSecret();
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const DB_INIT_RETRY_COOLDOWN_MS = 3_000;
+const DB_INIT_RETRY_COOLDOWN_MS = 1_500;
 
 interface SessionPayload {
   uid: string;
@@ -214,14 +218,14 @@ async function canIncludeDrafts(req: Request): Promise<boolean> {
   const ctx = extractAuthContext(req);
   if (!ctx) return false;
   const authUser = ctx.user;
-  const prisma = getPrismaClient();
-  if (prisma && isDatabaseReady() && authUser.uid !== 'env-admin') {
+  if (authUser.uid !== 'env-admin') {
     try {
-      const dbUser = await prisma.user.findUnique({ where: { uid: authUser.uid } });
+      const dbUser = await withAutoReconnect('canIncludeDrafts', (prisma) =>
+        prisma.user.findUnique({ where: { uid: authUser.uid } }),
+      );
       if (!dbUser || dbUser.status !== 'aktif') return false;
       return dbUser.role === 'admin' || dbUser.role === 'staf';
-    } catch (err) {
-      handleDbError('canIncludeDrafts', err);
+    } catch {
       return false;
     }
   }
@@ -233,23 +237,33 @@ function requireAuth(allowedRoles?: Array<'admin' | 'staf'>) {
     try {
       const ctx = extractAuthContext(req);
       if (!ctx) {
-        return res.status(401).json({ error: 'Sesi autentikasi tidak valid atau telah berakhir.' });
+        return res.status(401).json({
+          error: 'Sesi autentikasi tidak valid atau telah berakhir.',
+          errorCode: 'SESSION_EXPIRED',
+        });
       }
       if (
         ctx.viaCookie &&
         ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
         !verifyCookieCsrf(req)
       ) {
-        return res.status(403).json({ error: 'Verifikasi permintaan mutasi ditolak.' });
+        return res.status(403).json({
+          error: 'Verifikasi permintaan mutasi ditolak.',
+          errorCode: 'CSRF_REJECTED',
+        });
       }
 
       let resolvedUser = ctx.user;
-      const prisma = getPrismaClient();
-      if (prisma && isDatabaseReady() && resolvedUser.uid !== 'env-admin') {
-        const dbUser = await prisma.user.findUnique({ where: { uid: resolvedUser.uid } });
+      if (resolvedUser.uid !== 'env-admin') {
+        const dbUser = await withAutoReconnect('requireAuth', (prisma) =>
+          prisma.user.findUnique({ where: { uid: resolvedUser.uid } }),
+        );
         if (!dbUser || dbUser.status !== 'aktif') {
           clearSessionCookie(req, res);
-          return res.status(401).json({ error: 'Akun tidak ditemukan atau nonaktif.' });
+          return res.status(401).json({
+            error: 'Akun tidak ditemukan atau nonaktif.',
+            errorCode: 'SESSION_EXPIRED',
+          });
         }
         resolvedUser = {
           ...resolvedUser,
@@ -260,25 +274,100 @@ function requireAuth(allowedRoles?: Array<'admin' | 'staf'>) {
       }
 
       if (allowedRoles && !allowedRoles.includes(resolvedUser.role as 'admin' | 'staf')) {
-        return res.status(403).json({ error: 'Anda tidak memiliki izin untuk tindakan ini.' });
+        return res.status(403).json({
+          error: 'Anda tidak memiliki izin untuk tindakan ini.',
+          errorCode: 'FORBIDDEN',
+        });
       }
       req.authUser = resolvedUser;
       next();
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError) {
+        return res.status(503).json({
+          error: err.message,
+          errorCode: err.errorCode,
+          retryable: true,
+        });
+      }
       if (isPrismaConnectionOrSchemaError(err)) {
-        markDatabaseUnavailable('Koneksi ke NeonDB terputus saat memverifikasi sesi.');
-        return res.status(503).json({ error: 'Database NeonDB belum terhubung.' });
+        const classified = classifyPrismaError(err);
+        markDatabaseUnavailable(classified.sanitizedReason, classified.errorCode);
+        return res.status(503).json({
+          error: classified.sanitizedReason,
+          errorCode: classified.errorCode,
+          retryable: true,
+        });
       }
       next(err);
     }
   };
 }
 
+class DatabaseUnavailableError extends Error {
+  status = 503;
+  errorCode: DbErrorCode;
+  constructor(message: string, errorCode: DbErrorCode) {
+    super(message);
+    this.errorCode = errorCode;
+  }
+}
+
+async function withAutoReconnect<T>(
+  context: string,
+  operation: (prisma: PrismaClient) => Promise<T>,
+): Promise<T> {
+  let prisma = getPrismaClient();
+  if (!prisma || !isDatabaseReady()) {
+    const recovered = await ensureDatabaseInitialized(true);
+    prisma = getPrismaClient();
+    if (!recovered || !prisma || !isDatabaseReady()) {
+      throw new DatabaseUnavailableError(getDatabaseStatusReason(), getDatabaseErrorCode());
+    }
+  }
+
+  try {
+    return await operation(prisma);
+  } catch (err) {
+    if (!isPrismaConnectionOrSchemaError(err)) {
+      throw err;
+    }
+
+    const classified = classifyPrismaError(err);
+    markDatabaseUnavailable(classified.sanitizedReason, classified.errorCode);
+    console.warn(`[Database] ${context} transient error (${classified.errorCode}); retrying once...`);
+
+    const reconnected = await ensureDatabaseInitialized(true);
+    const retryPrisma = getPrismaClient();
+    if (!reconnected || !retryPrisma || !isDatabaseReady()) {
+      throw new DatabaseUnavailableError(getDatabaseStatusReason(), getDatabaseErrorCode());
+    }
+
+    try {
+      return await operation(retryPrisma);
+    } catch (retryErr) {
+      if (isPrismaConnectionOrSchemaError(retryErr)) {
+        const retryClassified = classifyPrismaError(retryErr);
+        markDatabaseUnavailable(retryClassified.sanitizedReason, retryClassified.errorCode);
+        throw new DatabaseUnavailableError(
+          retryClassified.sanitizedReason,
+          retryClassified.errorCode,
+        );
+      }
+      throw retryErr;
+    }
+  }
+}
+
 function handleDbError(context: string, err: unknown): void {
-  if (isPrismaConnectionOrSchemaError(err)) {
-    const msg = err instanceof Error ? err.message : 'Koneksi NeonDB bermasalah.';
-    markDatabaseUnavailable(`Koneksi NeonDB bermasalah (${context}).`);
-    console.warn(`[Database] ${context} connection/schema error:`, msg);
+  if (err instanceof DatabaseUnavailableError) {
+    markDatabaseUnavailable(err.message, err.errorCode);
+    console.warn(`[Database] ${context} unavailable (${err.errorCode}): ${err.message}`);
+    return;
+  }
+  const classified = classifyPrismaError(err);
+  if (classified.isConnectionOrSchema) {
+    markDatabaseUnavailable(classified.sanitizedReason, classified.errorCode);
+    console.warn(`[Database] ${context} connection/schema error (${classified.errorCode})`);
     return;
   }
   console.error(`[Database] ${context} error:`, err instanceof Error ? err.message : err);
@@ -287,6 +376,7 @@ function handleDbError(context: string, err: unknown): void {
 function sendFallbackHeaders(res: Response): void {
   res.setHeader('X-Data-Source', 'fallback');
   res.setHeader('X-DB-Reason', encodeURIComponent(getDatabaseStatusReason()));
+  res.setHeader('X-DB-Error-Code', getDatabaseErrorCode());
 }
 
 function sendDatabaseHeaders(res: Response): void {
@@ -921,19 +1011,32 @@ export async function ensureDatabaseInitialized(forceRetry = false): Promise<boo
 
 function handleMutationError(res: Response, context: string, err: unknown, fallbackMsg: string) {
   if (err instanceof ValidationError) {
-    return res.status(400).json({ error: err.message });
+    return res.status(400).json({ error: err.message, errorCode: 'VALIDATION_ERROR' });
   }
   if (isPrismaNotFoundError(err)) {
-    return res.status(404).json({ error: 'Data tidak ditemukan di database (mungkin sudah dihapus).' });
+    return res.status(404).json({
+      error: 'Data tidak ditemukan di database (mungkin sudah dihapus).',
+      errorCode: 'NOT_FOUND',
+    });
+  }
+  if (err instanceof DatabaseUnavailableError) {
+    return res.status(503).json({
+      error: err.message,
+      errorCode: err.errorCode,
+      retryable: true,
+    });
   }
   if (isPrismaConnectionOrSchemaError(err)) {
-    handleDbError(context, err);
+    const classified = classifyPrismaError(err);
+    markDatabaseUnavailable(classified.sanitizedReason, classified.errorCode);
     return res.status(503).json({
-      error: 'Koneksi database NeonDB bermasalah. Perubahan gagal disimpan.',
+      error: `${classified.sanitizedReason} Perubahan gagal disimpan.`,
+      errorCode: classified.errorCode,
+      retryable: true,
     });
   }
   console.error(`[API] ${context} error:`, err);
-  return res.status(500).json({ error: fallbackMsg });
+  return res.status(500).json({ error: fallbackMsg, errorCode: 'INTERNAL_ERROR' });
 }
 
 export function createApiApp(): Express {
@@ -961,10 +1064,12 @@ export function createApiApp(): Express {
       await ensureDatabaseInitialized(forceRetry);
     }
     const ready = isDatabaseReady();
+    const errorCode = ready ? 'OK' : getDatabaseErrorCode();
     res.status(ready ? 200 : 503).json({
       ok: ready,
       dbReady: ready,
       status: ready ? 'connected' : 'error',
+      errorCode,
       reason: ready ? undefined : getDatabaseStatusReason(),
     });
   });
@@ -1164,13 +1269,17 @@ export function createApiApp(): Express {
 
   app.get('/api/auth/me', requireAuth(), async (req: AuthRequest, res: Response) => {
     const authUser = req.authUser!;
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady() && authUser.uid !== 'env-admin') {
+    if (authUser.uid !== 'env-admin') {
       try {
-        const user = await prisma.user.findUnique({ where: { uid: authUser.uid } });
+        const user = await withAutoReconnect('GET /api/auth/me', (prisma) =>
+          prisma.user.findUnique({ where: { uid: authUser.uid } }),
+        );
         if (!user || user.status !== 'aktif') {
           clearSessionCookie(req, res);
-          return res.status(401).json({ error: 'Akun tidak ditemukan atau nonaktif.' });
+          return res.status(401).json({
+            error: 'Akun tidak ditemukan atau nonaktif.',
+            errorCode: 'SESSION_EXPIRED',
+          });
         }
         return res.json({
           uid: user.uid,
@@ -1247,20 +1356,19 @@ export function createApiApp(): Express {
 
   // --- Units API ---
   app.get('/api/units', async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const units = await prisma.unit.findMany({
+    try {
+      const units = await withAutoReconnect('GET /api/units', (prisma) =>
+        prisma.unit.findMany({
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        });
-        sendDatabaseHeaders(res);
-        return res.json(units);
-      } catch (err) {
-        handleDbError('GET /api/units', err);
-      }
+        }),
+      );
+      sendDatabaseHeaders(res);
+      return res.json(units);
+    } catch (err) {
+      handleDbError('GET /api/units', err);
+      sendFallbackHeaders(res);
+      return res.json(DEFAULT_UNITS);
     }
-    sendFallbackHeaders(res);
-    return res.json(DEFAULT_UNITS);
   });
 
   app.post('/api/units', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -1313,20 +1421,19 @@ export function createApiApp(): Express {
 
   // --- Gallery API ---
   app.get('/api/gallery', async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const items = await prisma.galleryItem.findMany({
+    try {
+      const items = await withAutoReconnect('GET /api/gallery', (prisma) =>
+        prisma.galleryItem.findMany({
           orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-        });
-        sendDatabaseHeaders(res);
-        return res.json(items);
-      } catch (err) {
-        handleDbError('GET /api/gallery', err);
-      }
+        }),
+      );
+      sendDatabaseHeaders(res);
+      return res.json(items);
+    } catch (err) {
+      handleDbError('GET /api/gallery', err);
+      sendFallbackHeaders(res);
+      return res.json(DEFAULT_GALLERY_ITEMS);
     }
-    sendFallbackHeaders(res);
-    return res.json(DEFAULT_GALLERY_ITEMS);
   });
 
   app.post('/api/gallery', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -1380,21 +1487,20 @@ export function createApiApp(): Express {
   // --- Articles API ---
   app.get('/api/articles', async (req: Request, res: Response) => {
     const includeDrafts = await canIncludeDrafts(req);
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const articles = await prisma.article.findMany({
+    try {
+      const articles = await withAutoReconnect('GET /api/articles', (prisma) =>
+        prisma.article.findMany({
           where: includeDrafts ? undefined : { published: true },
           orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
-        });
-        sendDatabaseHeaders(res);
-        return res.json(articles);
-      } catch (err) {
-        handleDbError('GET /api/articles', err);
-      }
+        }),
+      );
+      sendDatabaseHeaders(res);
+      return res.json(articles);
+    } catch (err) {
+      handleDbError('GET /api/articles', err);
+      sendFallbackHeaders(res);
+      return res.json(includeDrafts ? DEFAULT_ARTICLES : DEFAULT_ARTICLES.filter((a) => a.published));
     }
-    sendFallbackHeaders(res);
-    return res.json(includeDrafts ? DEFAULT_ARTICLES : DEFAULT_ARTICLES.filter((a) => a.published));
   });
 
   app.post('/api/articles', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -1448,21 +1554,20 @@ export function createApiApp(): Express {
   // --- FAQs API ---
   app.get('/api/faqs', async (req: Request, res: Response) => {
     const includeDrafts = await canIncludeDrafts(req);
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const faqs = await prisma.faqItem.findMany({
+    try {
+      const faqs = await withAutoReconnect('GET /api/faqs', (prisma) =>
+        prisma.faqItem.findMany({
           where: includeDrafts ? undefined : { published: true },
           orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-        });
-        sendDatabaseHeaders(res);
-        return res.json(faqs);
-      } catch (err) {
-        handleDbError('GET /api/faqs', err);
-      }
+        }),
+      );
+      sendDatabaseHeaders(res);
+      return res.json(faqs);
+    } catch (err) {
+      handleDbError('GET /api/faqs', err);
+      sendFallbackHeaders(res);
+      return res.json(includeDrafts ? DEFAULT_FAQS : DEFAULT_FAQS.filter((f) => f.published));
     }
-    sendFallbackHeaders(res);
-    return res.json(includeDrafts ? DEFAULT_FAQS : DEFAULT_FAQS.filter((f) => f.published));
   });
 
   app.post('/api/faqs', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -1515,20 +1620,19 @@ export function createApiApp(): Express {
 
   // --- MapPoints API ---
   app.get('/api/mapPoints', async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const points = await prisma.mapPoint.findMany({
+    try {
+      const points = await withAutoReconnect('GET /api/mapPoints', (prisma) =>
+        prisma.mapPoint.findMany({
           orderBy: [{ mapLayer: 'asc' }, { name: 'asc' }, { id: 'asc' }],
-        });
-        sendDatabaseHeaders(res);
-        return res.json(points);
-      } catch (err) {
-        handleDbError('GET /api/mapPoints', err);
-      }
+        }),
+      );
+      sendDatabaseHeaders(res);
+      return res.json(points);
+    } catch (err) {
+      handleDbError('GET /api/mapPoints', err);
+      sendFallbackHeaders(res);
+      return res.json(DEFAULT_MAP_POINTS);
     }
-    sendFallbackHeaders(res);
-    return res.json(DEFAULT_MAP_POINTS);
   });
 
   app.post('/api/mapPoints', requireAuth(['admin', 'staf']), async (req: Request, res: Response) => {
@@ -1581,22 +1685,21 @@ export function createApiApp(): Express {
 
   // --- Settings API ---
   app.get('/api/settings', async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (prisma && isDatabaseReady()) {
-      try {
-        const settings = await prisma.siteSettings.findUnique({ where: { id: 'siteConfig' } });
-        if (settings) {
-          sendDatabaseHeaders(res);
-          return res.json({
-            ...settings,
-            kprSettings: normalizeKprSettings(
-              settings.kprSettings as Partial<KprSettings> | null | undefined,
-            ),
-          });
-        }
-      } catch (err) {
-        handleDbError('GET /api/settings', err);
+    try {
+      const settings = await withAutoReconnect('GET /api/settings', (prisma) =>
+        prisma.siteSettings.findUnique({ where: { id: 'siteConfig' } }),
+      );
+      if (settings) {
+        sendDatabaseHeaders(res);
+        return res.json({
+          ...settings,
+          kprSettings: normalizeKprSettings(
+            settings.kprSettings as Partial<KprSettings> | null | undefined,
+          ),
+        });
       }
+    } catch (err) {
+      handleDbError('GET /api/settings', err);
     }
     sendFallbackHeaders(res);
     return res.json({
@@ -1633,20 +1736,25 @@ export function createApiApp(): Express {
 
   // --- Inquiries API ---
   app.get('/api/inquiries', requireAuth(['admin']), async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (!prisma || !isDatabaseReady()) {
-      return res.status(503).json({
-        error: 'Database NeonDB belum terhubung untuk memuat daftar prospek.',
-      });
-    }
     try {
-      const inquiries = await prisma.inquiry.findMany({ orderBy: { createdAt: 'desc' } });
+      const inquiries = await withAutoReconnect('GET /api/inquiries', (prisma) =>
+        prisma.inquiry.findMany({ orderBy: { createdAt: 'desc' } }),
+      );
       sendDatabaseHeaders(res);
       return res.json(inquiries);
     } catch (err) {
       handleDbError('GET /api/inquiries', err);
+      const errorCode =
+        err instanceof DatabaseUnavailableError ? err.errorCode : getDatabaseErrorCode();
+      const message =
+        err instanceof DatabaseUnavailableError
+          ? err.message
+          : 'Gagal memuat daftar prospek dari NeonDB PostgreSQL.';
       return res.status(503).json({
-        error: 'Gagal memuat prospek dari NeonDB PostgreSQL.',
+        error: message,
+        errorCode,
+        scope: 'admin',
+        retryable: true,
       });
     }
   });
@@ -1665,26 +1773,21 @@ export function createApiApp(): Express {
       }
 
       const id = `inq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const prisma = getPrismaClient();
-      if (!prisma || !isDatabaseReady()) {
-        return res.status(503).json({
-          error:
-            'Koneksi database NeonDB sedang terputus. Permintaan Anda belum tersimpan; silakan hubungi WhatsApp resmi kami.',
-        });
-      }
-
-      const inquiry = await prisma.inquiry.create({
-        data: {
-          id,
-          fullName,
-          phone,
-          email,
-          interestedUnit: interestedUnit || 'Konsultasi Umum Kawasan',
-          preferredDate: typeof d.preferredDate === 'string' && d.preferredDate ? d.preferredDate : null,
-          message,
-          status: 'Baru',
-        },
-      });
+      const inquiry = await withAutoReconnect('POST /api/inquiries', (prisma) =>
+        prisma.inquiry.create({
+          data: {
+            id,
+            fullName,
+            phone,
+            email,
+            interestedUnit: interestedUnit || 'Konsultasi Umum Kawasan',
+            preferredDate:
+              typeof d.preferredDate === 'string' && d.preferredDate ? d.preferredDate : null,
+            message,
+            status: 'Baru',
+          },
+        }),
+      );
       return res.json(inquiry);
     } catch (err) {
       return handleMutationError(
@@ -1736,32 +1839,37 @@ export function createApiApp(): Express {
 
   // --- Users API ---
   app.get('/api/users', requireAuth(['admin']), async (_req: Request, res: Response) => {
-    const prisma = getPrismaClient();
-    if (!prisma || !isDatabaseReady()) {
-      return res.status(503).json({
-        error: 'Database NeonDB belum terhubung untuk memuat daftar pengguna.',
-      });
-    }
     try {
-      const users = await prisma.user.findMany({
-        select: {
-          uid: true,
-          email: true,
-          displayName: true,
-          role: true,
-          status: true,
-          department: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      const users = await withAutoReconnect('GET /api/users', (prisma) =>
+        prisma.user.findMany({
+          select: {
+            uid: true,
+            email: true,
+            displayName: true,
+            role: true,
+            status: true,
+            department: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      );
       sendDatabaseHeaders(res);
       return res.json(users);
     } catch (err) {
       handleDbError('GET /api/users', err);
+      const errorCode =
+        err instanceof DatabaseUnavailableError ? err.errorCode : getDatabaseErrorCode();
+      const message =
+        err instanceof DatabaseUnavailableError
+          ? err.message
+          : 'Gagal memuat daftar pengguna dari NeonDB PostgreSQL.';
       return res.status(503).json({
-        error: 'Gagal memuat daftar pengguna dari NeonDB PostgreSQL.',
+        error: message,
+        errorCode,
+        scope: 'admin',
+        retryable: true,
       });
     }
   });

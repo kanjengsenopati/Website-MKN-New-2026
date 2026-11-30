@@ -16,15 +16,7 @@ export type Unsubscribe = () => void;
 
 export type SyncState = 'idle' | 'synced' | 'degraded' | 'error';
 
-export interface SyncStatus {
-  state: SyncState;
-  source: 'database' | 'fallback' | 'unknown';
-  message: string | null;
-  lastCheckedAt: number | null;
-  authExpired: boolean;
-}
-
-type TopicKey =
+export type TopicKey =
   | 'units'
   | 'gallery'
   | 'articles'
@@ -34,22 +26,70 @@ type TopicKey =
   | 'inquiries'
   | 'users';
 
+export const TOPIC_DISPLAY_LABELS: Record<TopicKey, string> = {
+  units: 'Koleksi Unit',
+  gallery: 'Galeri Kawasan',
+  articles: 'Artikel & Berita',
+  faqs: 'FAQ Pembeli',
+  mapPoints: 'Peta Lokasi',
+  settings: 'Pengaturan Situs',
+  inquiries: 'Daftar Prospek',
+  users: 'Daftar Pengguna',
+};
+
+export interface ScopeSyncHealth {
+  state: SyncState;
+  source: 'database' | 'fallback' | 'unknown';
+  message: string | null;
+  errorCode: string | null;
+  httpStatus: number | null;
+  failedTopics: TopicKey[];
+  lastCheckedAt: number | null;
+}
+
+export interface SyncStatus {
+  state: SyncState;
+  source: 'database' | 'fallback' | 'unknown';
+  message: string | null;
+  errorCode: string | null;
+  httpStatus: number | null;
+  lastCheckedAt: number | null;
+  authExpired: boolean;
+  publicStatus: ScopeSyncHealth;
+  adminStatus: ScopeSyncHealth;
+}
+
 interface TopicChannel<T = unknown> {
   endpoint: string;
   epoch: number;
   lastPayloadText: string | null;
   lastData: T | undefined;
   listeners: Set<(data: T) => void>;
-  timer: ReturnType<typeof setInterval> | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  consecutiveErrors: number;
+  inFlight: boolean;
 }
 
 interface TopicHealth {
   ok: boolean;
   source: 'database' | 'fallback' | 'unknown';
   error: string | null;
+  errorCode: string | null;
+  httpStatus: number | null;
 }
 
-const POLL_INTERVAL_MS = 4000;
+const PUBLIC_TOPICS: TopicKey[] = [
+  'units',
+  'gallery',
+  'articles',
+  'faqs',
+  'mapPoints',
+  'settings',
+];
+const ADMIN_TOPICS: TopicKey[] = ['inquiries', 'users'];
+
+const BASE_POLL_INTERVAL_MS = 4_000;
+const MAX_BACKOFF_INTERVAL_MS = 32_000;
 
 const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
   units: {
@@ -59,6 +99,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   gallery: {
     endpoint: '/api/gallery',
@@ -67,6 +109,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   articles: {
     endpoint: '/api/articles',
@@ -75,6 +119,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   faqs: {
     endpoint: '/api/faqs',
@@ -83,6 +129,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   mapPoints: {
     endpoint: '/api/mapPoints',
@@ -91,6 +139,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   settings: {
     endpoint: '/api/settings',
@@ -99,6 +149,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   inquiries: {
     endpoint: '/api/inquiries',
@@ -107,6 +159,8 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
   users: {
     endpoint: '/api/users',
@@ -115,26 +169,141 @@ const topicRegistry: Record<TopicKey, TopicChannel<any>> = {
     lastData: undefined,
     listeners: new Set(),
     timer: null,
+    consecutiveErrors: 0,
+    inFlight: false,
   },
 };
 
 const topicHealth: Partial<Record<TopicKey, TopicHealth>> = {};
 const syncListeners = new Set<(status: SyncStatus) => void>();
 
+const EMPTY_SCOPE_STATUS: ScopeSyncHealth = {
+  state: 'idle',
+  source: 'unknown',
+  message: null,
+  errorCode: null,
+  httpStatus: null,
+  failedTopics: [],
+  lastCheckedAt: null,
+};
+
 let currentSyncStatus: SyncStatus = {
   state: 'idle',
   source: 'unknown',
   message: null,
+  errorCode: null,
+  httpStatus: null,
   lastCheckedAt: null,
   authExpired: false,
+  publicStatus: { ...EMPTY_SCOPE_STATUS },
+  adminStatus: { ...EMPTY_SCOPE_STATUS },
 };
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
+let visibilityWatcherAttached = false;
+function ensureVisibilityWatcher(): void {
+  if (visibilityWatcherAttached || typeof document === 'undefined') return;
+  visibilityWatcherAttached = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      (Object.keys(topicRegistry) as TopicKey[]).forEach((topic) => {
+        const channel = topicRegistry[topic];
+        if (channel.listeners.size > 0) {
+          channel.consecutiveErrors = 0;
+          if (channel.timer) {
+            clearTimeout(channel.timer);
+            channel.timer = null;
+          }
+          void fetchTopic(topic, false);
+        }
+      });
+    }
+  });
+}
+
+function computeScopeHealth(keys: TopicKey[], checkedAt: number): ScopeSyncHealth {
+  const activeEntries = keys
+    .filter((key) => topicRegistry[key].listeners.size > 0 && topicHealth[key])
+    .map((key) => ({ key, health: topicHealth[key]! }));
+
+  if (activeEntries.length === 0) {
+    return {
+      state: 'idle',
+      source: 'unknown',
+      message: null,
+      errorCode: null,
+      httpStatus: null,
+      failedTopics: [],
+      lastCheckedAt: null,
+    };
+  }
+
+  const errored = activeEntries.filter((e) => !e.health.ok);
+  if (errored.length > 0) {
+    const first = errored[0].health;
+    return {
+      state: 'error',
+      source: 'fallback',
+      message: first.error || 'Sinkronisasi database bermasalah.',
+      errorCode: first.errorCode || 'DB_UNREACHABLE',
+      httpStatus: first.httpStatus,
+      failedTopics: errored.map((e) => e.key),
+      lastCheckedAt: checkedAt,
+    };
+  }
+
+  const degraded = activeEntries.filter((e) => e.health.source === 'fallback');
+  if (degraded.length > 0) {
+    const first = degraded[0].health;
+    return {
+      state: 'degraded',
+      source: 'fallback',
+      message:
+        first.error ||
+        'Koneksi ke database NeonDB terputus. Menampilkan data cadangan (perubahan tidak dapat disimpan hingga koneksi pulih).',
+      errorCode: first.errorCode || 'DB_UNREACHABLE',
+      httpStatus: first.httpStatus,
+      failedTopics: degraded.map((e) => e.key),
+      lastCheckedAt: checkedAt,
+    };
+  }
+
+  const hasDatabase = activeEntries.some((e) => e.health.source === 'database');
+  return {
+    state: hasDatabase ? 'synced' : 'idle',
+    source: hasDatabase ? 'database' : 'unknown',
+    message: null,
+    errorCode: hasDatabase ? 'OK' : null,
+    httpStatus: hasDatabase ? 200 : null,
+    failedTopics: [],
+    lastCheckedAt: checkedAt,
+  };
+}
+
+function scopesEqual(a: ScopeSyncHealth, b: ScopeSyncHealth): boolean {
+  return (
+    a.state === b.state &&
+    a.source === b.source &&
+    a.message === b.message &&
+    a.errorCode === b.errorCode &&
+    a.httpStatus === b.httpStatus &&
+    a.failedTopics.join(',') === b.failedTopics.join(',')
+  );
+}
 
 function emitSyncStatus(next: SyncStatus): void {
   const unchanged =
     currentSyncStatus.state === next.state &&
     currentSyncStatus.source === next.source &&
     currentSyncStatus.message === next.message &&
-    currentSyncStatus.authExpired === next.authExpired;
+    currentSyncStatus.errorCode === next.errorCode &&
+    currentSyncStatus.httpStatus === next.httpStatus &&
+    currentSyncStatus.authExpired === next.authExpired &&
+    scopesEqual(currentSyncStatus.publicStatus, next.publicStatus) &&
+    scopesEqual(currentSyncStatus.adminStatus, next.adminStatus);
   currentSyncStatus = next;
   if (!unchanged) {
     syncListeners.forEach((listener) => {
@@ -144,54 +313,33 @@ function emitSyncStatus(next: SyncStatus): void {
 }
 
 function recomputeSyncStatus(authExpired = currentSyncStatus.authExpired): void {
-  const entries = (Object.keys(topicHealth) as TopicKey[])
-    .filter((key) => topicRegistry[key].listeners.size > 0 && topicHealth[key])
-    .map((key) => topicHealth[key]!);
+  const now = Date.now();
+  const publicStatus = computeScopeHealth(PUBLIC_TOPICS, now);
+  const adminStatus = computeScopeHealth(ADMIN_TOPICS, now);
 
-  if (entries.length === 0) {
-    emitSyncStatus({
-      state: 'idle',
-      source: 'unknown',
-      message: null,
-      lastCheckedAt: Date.now(),
-      authExpired,
-    });
-    return;
-  }
+  const primaryIssue =
+    adminStatus.state === 'error'
+      ? adminStatus
+      : publicStatus.state === 'error'
+        ? publicStatus
+        : adminStatus.state === 'degraded'
+          ? adminStatus
+          : publicStatus.state === 'degraded'
+            ? publicStatus
+            : adminStatus.state === 'synced'
+              ? adminStatus
+              : publicStatus;
 
-  const errored = entries.find((e) => !e.ok && e.error);
-  if (errored) {
-    emitSyncStatus({
-      state: 'error',
-      source: 'fallback',
-      message: errored.error,
-      lastCheckedAt: Date.now(),
-      authExpired,
-    });
-    return;
-  }
-
-  const fallback = entries.find((e) => e.source === 'fallback');
-  if (fallback) {
-    emitSyncStatus({
-      state: 'degraded',
-      source: 'fallback',
-      message:
-        fallback.error ||
-        'Koneksi ke database NeonDB terputus. Menampilkan data cadangan (perubahan tidak dapat disimpan hingga koneksi pulih).',
-      lastCheckedAt: Date.now(),
-      authExpired,
-    });
-    return;
-  }
-
-  const hasDatabase = entries.some((e) => e.source === 'database');
   emitSyncStatus({
-    state: hasDatabase ? 'synced' : 'idle',
-    source: hasDatabase ? 'database' : 'unknown',
-    message: null,
-    lastCheckedAt: Date.now(),
+    state: primaryIssue.state,
+    source: primaryIssue.source,
+    message: primaryIssue.message,
+    errorCode: primaryIssue.errorCode,
+    httpStatus: primaryIssue.httpStatus,
+    lastCheckedAt: primaryIssue.lastCheckedAt ?? now,
     authExpired,
+    publicStatus,
+    adminStatus,
   });
 }
 
@@ -259,12 +407,14 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
       ...currentSyncStatus,
       state: 'error',
       message: 'Gagal terhubung ke server API. Periksa jaringan atau status server.',
+      errorCode: 'API_UNREACHABLE',
+      httpStatus: null,
       lastCheckedAt: Date.now(),
     });
     throw new Error('Gagal terhubung ke server API. Periksa koneksi Anda dan coba lagi.');
   }
 
-  const data = await parseJsonSafe<T & { error?: string }>(res);
+  const data = await parseJsonSafe<T & { error?: string; errorCode?: string }>(res);
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/setup')) {
       setAuthToken(null);
@@ -275,6 +425,8 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
         state: 'error',
         source: 'fallback',
         message: data.error || 'Database NeonDB belum terhubung.',
+        errorCode: data.errorCode || 'DB_UNREACHABLE',
+        httpStatus: 503,
         lastCheckedAt: Date.now(),
       });
     }
@@ -284,7 +436,9 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 function beginTopicMutation(topic: TopicKey): void {
-  topicRegistry[topic].epoch += 1;
+  const channel = topicRegistry[topic];
+  channel.epoch += 1;
+  channel.consecutiveErrors = 0;
 }
 
 function clearTopicCache(topic: TopicKey): void {
@@ -292,15 +446,53 @@ function clearTopicCache(topic: TopicKey): void {
   channel.epoch += 1;
   channel.lastPayloadText = null;
   channel.lastData = undefined;
+  channel.consecutiveErrors = 0;
   delete topicHealth[topic];
+}
+
+function clearTopicTimer(topic: TopicKey): void {
+  const channel = topicRegistry[topic];
+  if (channel.timer !== null) {
+    clearTimeout(channel.timer);
+    channel.timer = null;
+  }
+}
+
+function scheduleNextPoll(topic: TopicKey): void {
+  const channel = topicRegistry[topic];
+  clearTopicTimer(topic);
+  if (channel.listeners.size === 0 || isDocumentHidden()) {
+    return;
+  }
+  const delay =
+    channel.consecutiveErrors === 0
+      ? BASE_POLL_INTERVAL_MS
+      : Math.min(
+          MAX_BACKOFF_INTERVAL_MS,
+          BASE_POLL_INTERVAL_MS * Math.pow(2, channel.consecutiveErrors),
+        );
+  channel.timer = setTimeout(() => {
+    channel.timer = null;
+    void fetchTopic(topic, false);
+  }, delay);
 }
 
 async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void> {
   const channel = topicRegistry[topic];
+  if (channel.listeners.size === 0) return;
+
+  if (!isPostMutation && (channel.inFlight || isDocumentHidden())) {
+    if (!isDocumentHidden()) {
+      scheduleNextPoll(topic);
+    }
+    return;
+  }
+
   if (isPostMutation) {
     channel.epoch += 1;
   }
   const requestEpoch = channel.epoch;
+  channel.inFlight = true;
 
   try {
     const res = await fetch(channel.endpoint, {
@@ -310,7 +502,7 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
       credentials: 'include',
     });
 
-    if (requestEpoch !== channel.epoch) {
+    if (requestEpoch !== channel.epoch || channel.listeners.size === 0) {
       return;
     }
 
@@ -326,28 +518,38 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
 
     if (!res.ok) {
       let errorMsg = `Gagal menyinkronkan data (${res.status}).`;
+      let errorCode =
+        res.headers.get('x-db-error-code') ||
+        (res.status === 503 ? 'DB_UNREACHABLE' : `HTTP_${res.status}`);
       if (contentType.includes('application/json')) {
         try {
-          const errJson = (await res.json()) as { error?: string };
+          const errJson = (await res.json()) as { error?: string; errorCode?: string };
           if (errJson?.error) errorMsg = errJson.error;
+          if (errJson?.errorCode) errorCode = errJson.errorCode;
         } catch {
           // keep default message
         }
       }
+      channel.consecutiveErrors = Math.min(4, channel.consecutiveErrors + 1);
       topicHealth[topic] = {
         ok: false,
         source: 'fallback',
         error: errorMsg,
+        errorCode,
+        httpStatus: res.status,
       };
       recomputeSyncStatus();
       return;
     }
 
     if (!contentType.includes('application/json')) {
+      channel.consecutiveErrors = Math.min(4, channel.consecutiveErrors + 1);
       topicHealth[topic] = {
         ok: false,
         source: 'unknown',
         error: 'Respons server tidak berbentuk JSON.',
+        errorCode: 'INVALID_RESPONSE',
+        httpStatus: res.status,
       };
       recomputeSyncStatus();
       return;
@@ -361,6 +563,7 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
           ? 'fallback'
           : 'database';
     const rawReason = res.headers.get('x-db-reason');
+    const rawErrorCode = res.headers.get('x-db-error-code');
     let decodedReason: string | null = null;
     if (rawReason) {
       try {
@@ -371,8 +574,14 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
     }
 
     const text = await res.text();
-    if (requestEpoch !== channel.epoch) {
+    if (requestEpoch !== channel.epoch || channel.listeners.size === 0) {
       return;
+    }
+
+    if (source === 'fallback') {
+      channel.consecutiveErrors = Math.min(4, channel.consecutiveErrors + 1);
+    } else {
+      channel.consecutiveErrors = 0;
     }
 
     topicHealth[topic] = {
@@ -383,6 +592,8 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
           ? decodedReason ||
             'Koneksi ke database NeonDB terputus. Menampilkan data cadangan (perubahan tidak tersimpan).'
           : null,
+      errorCode: source === 'fallback' ? rawErrorCode || 'DB_UNREACHABLE' : 'OK',
+      httpStatus: res.status,
     };
     recomputeSyncStatus();
 
@@ -391,7 +602,7 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
     }
 
     const parsed = JSON.parse(text);
-    if (requestEpoch !== channel.epoch) {
+    if (requestEpoch !== channel.epoch || channel.listeners.size === 0) {
       return;
     }
 
@@ -404,19 +615,26 @@ async function fetchTopic(topic: TopicKey, isPostMutation = false): Promise<void
       });
     }
   } catch {
-    if (requestEpoch !== channel.epoch) {
+    if (requestEpoch !== channel.epoch || channel.listeners.size === 0) {
       return;
     }
+    channel.consecutiveErrors = Math.min(4, channel.consecutiveErrors + 1);
     topicHealth[topic] = {
       ok: false,
       source: 'unknown',
-      error: 'Gagal terhubung ke server API. Memeriksa ulang koneksi sinkronisasi...',
+      error: 'Gagal terhubung ke server API. Mencoba ulang koneksi dengan jeda bertahap...',
+      errorCode: 'API_UNREACHABLE',
+      httpStatus: null,
     };
     recomputeSyncStatus();
+  } finally {
+    channel.inFlight = false;
+    scheduleNextPoll(topic);
   }
 }
 
 export async function refreshTopic(topic: TopicKey): Promise<void> {
+  topicRegistry[topic].consecutiveErrors = 0;
   await fetchTopic(topic, true);
 }
 
@@ -424,10 +642,7 @@ export async function refreshAllTopics(): Promise<void> {
   const activeTopics = (Object.keys(topicRegistry) as TopicKey[]).filter(
     (key) => topicRegistry[key].listeners.size > 0,
   );
-  const targets: TopicKey[] =
-    activeTopics.length > 0
-      ? activeTopics
-      : ['units', 'gallery', 'articles', 'faqs', 'mapPoints', 'settings'];
+  const targets: TopicKey[] = activeTopics.length > 0 ? activeTopics : PUBLIC_TOPICS;
   await Promise.all(targets.map((t) => refreshTopic(t)));
 }
 
@@ -441,27 +656,31 @@ export async function retrySyncConnection(): Promise<SyncStatus> {
     });
     const contentType = res.headers.get('content-type') || '';
     const health = contentType.includes('application/json')
-      ? ((await res.json()) as { dbReady?: boolean; reason?: string })
+      ? ((await res.json()) as { dbReady?: boolean; reason?: string; errorCode?: string })
       : null;
 
     await refreshAllTopics();
 
     if (!res.ok || health?.dbReady === false) {
       emitSyncStatus({
+        ...currentSyncStatus,
         state: 'error',
         source: 'fallback',
         message: health?.reason || 'Database NeonDB masih belum terjangkau.',
+        errorCode: health?.errorCode || 'DB_UNREACHABLE',
+        httpStatus: res.status,
         lastCheckedAt: Date.now(),
-        authExpired: currentSyncStatus.authExpired,
       });
     }
   } catch {
     emitSyncStatus({
+      ...currentSyncStatus,
       state: 'error',
       source: 'unknown',
       message: 'Gagal menghubungi server saat mencoba ulang koneksi.',
+      errorCode: 'API_UNREACHABLE',
+      httpStatus: null,
       lastCheckedAt: Date.now(),
-      authExpired: currentSyncStatus.authExpired,
     });
   }
   return currentSyncStatus;
@@ -472,6 +691,7 @@ function subscribeTopic<T>(
   onData: (data: T) => void,
   options?: { forceFetchOnSubscribe?: boolean },
 ): Unsubscribe {
+  ensureVisibilityWatcher();
   const channel = topicRegistry[topic];
   channel.listeners.add(onData);
 
@@ -479,22 +699,19 @@ function subscribeTopic<T>(
     onData(channel.lastData as T);
   }
 
+  channel.consecutiveErrors = 0;
   void fetchTopic(topic, Boolean(options?.forceFetchOnSubscribe));
-
-  if (channel.timer === null) {
-    channel.timer = setInterval(() => {
-      void fetchTopic(topic, false);
-    }, POLL_INTERVAL_MS);
-  }
 
   return () => {
     channel.listeners.delete(onData);
     if (channel.listeners.size === 0) {
-      if (channel.timer !== null) {
-        clearInterval(channel.timer);
-        channel.timer = null;
+      clearTopicTimer(topic);
+      channel.consecutiveErrors = 0;
+      if (ADMIN_TOPICS.includes(topic)) {
+        clearTopicCache(topic);
+      } else {
+        delete topicHealth[topic];
       }
-      delete topicHealth[topic];
       recomputeSyncStatus();
     }
   };
@@ -536,16 +753,6 @@ export function subscribeSiteSettings(onData: (settings: SiteSettings | null) =>
 
 export function subscribeInquiries(onData: (inquiries: Inquiry[]) => void): Unsubscribe {
   return subscribeTopic<Inquiry[]>('inquiries', onData, { forceFetchOnSubscribe: true });
-}
-
-export function subscribeUserProfile(
-  uid: string,
-  onData: (profile: UserProfile | null) => void,
-): Unsubscribe {
-  return subscribeTopic<UserProfile[]>('users', (users) => {
-    const found = users.find((u) => u.uid === uid) || null;
-    if (found) onData(found);
-  });
 }
 
 export function subscribeAllUserProfiles(onData: (users: UserProfile[]) => void): Unsubscribe {
@@ -632,6 +839,7 @@ export async function logoutUser(): Promise<void> {
     clearTopicCache('users');
     clearTopicCache('articles');
     clearTopicCache('faqs');
+    recomputeSyncStatus(false);
     void Promise.all([refreshTopic('articles'), refreshTopic('faqs')]);
   }
 }

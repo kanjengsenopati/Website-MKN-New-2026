@@ -1,10 +1,23 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 
+export type DbErrorCode =
+  | 'OK'
+  | 'DB_MISSING_ENV'
+  | 'DB_POOL_EXHAUSTED'
+  | 'DB_CONNECTION_CLOSED'
+  | 'DB_AUTH_FAILED'
+  | 'DB_SCHEMA_MISMATCH'
+  | 'DB_UNREACHABLE'
+  | 'DB_COLD_START_TIMEOUT'
+  | 'DB_QUERY_INTERRUPTED';
+
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient | null;
   dbReady?: boolean;
   dbStatusReason?: string;
+  dbErrorCode?: DbErrorCode;
+  schemaVerified?: boolean;
 };
 
 export function hasValidPostgresUrl(): boolean {
@@ -15,6 +28,7 @@ export function hasValidPostgresUrl(): boolean {
 
 export function getPrismaClient(): PrismaClient | null {
   if (!hasValidPostgresUrl()) {
+    globalForPrisma.dbErrorCode = 'DB_MISSING_ENV';
     return null;
   }
 
@@ -32,6 +46,7 @@ export function getPrismaClient(): PrismaClient | null {
       globalForPrisma.prisma = client;
     } catch (err) {
       globalForPrisma.dbReady = false;
+      globalForPrisma.dbErrorCode = 'DB_UNREACHABLE';
       globalForPrisma.dbStatusReason =
         err instanceof Error ? err.message : 'Gagal menginisialisasi klien Prisma.';
       return null;
@@ -49,9 +64,17 @@ export function getDatabaseStatusReason(): string {
   return globalForPrisma.dbStatusReason || 'Database NeonDB belum terinisialisasi.';
 }
 
-export function markDatabaseUnavailable(reason: string): void {
+export function getDatabaseErrorCode(): DbErrorCode {
+  return globalForPrisma.dbErrorCode || (isDatabaseReady() ? 'OK' : 'DB_UNREACHABLE');
+}
+
+export function markDatabaseUnavailable(
+  reason: string,
+  errorCode: DbErrorCode = 'DB_UNREACHABLE',
+): void {
   globalForPrisma.dbReady = false;
   globalForPrisma.dbStatusReason = reason;
+  globalForPrisma.dbErrorCode = errorCode;
 }
 
 export function isPrismaNotFoundError(err: unknown): boolean {
@@ -63,20 +86,152 @@ export function isPrismaNotFoundError(err: unknown): boolean {
   );
 }
 
-export function isPrismaConnectionOrSchemaError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
-  if (['P1001', 'P1002', 'P1008', 'P1017', 'P2021', 'P2022'].includes(code)) {
-    return true;
+export function classifyPrismaError(err: unknown): {
+  isConnectionOrSchema: boolean;
+  errorCode: DbErrorCode;
+  sanitizedReason: string;
+} {
+  if (!hasValidPostgresUrl()) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_MISSING_ENV',
+      sanitizedReason: 'Variabel DATABASE_URL belum dikonfigurasi pada server.',
+    };
   }
+
+  if (!err || typeof err !== 'object') {
+    return {
+      isConnectionOrSchema: false,
+      errorCode: 'DB_QUERY_INTERRUPTED',
+      sanitizedReason: 'Terjadi gangguan query database.',
+    };
+  }
+
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const name = err instanceof Error ? err.name : String((err as { name?: unknown }).name || '');
   const message =
     err instanceof Error ? err.message : String((err as { message?: unknown }).message || '');
-  return /Can't reach database server|Connection terminated|ECONNRESET|ETIMEDOUT|ECONNREFUSED|does not exist/i.test(
-    message,
-  );
+
+  if (code === 'P2024' || /connection pool|Timed out fetching a new connection/i.test(message)) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_POOL_EXHAUSTED',
+      sanitizedReason: 'Pool koneksi NeonDB sedang penuh atau timeout sementara.',
+    };
+  }
+
+  if (
+    code === 'P1008' ||
+    /ETIMEDOUT|timeout|cold start|canceling statement due to statement timeout/i.test(message)
+  ) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_COLD_START_TIMEOUT',
+      sanitizedReason: 'Server database NeonDB melewati batas waktu respons (cold start).',
+    };
+  }
+
+  if (code === 'P1000' || /authentication failed|password authentication failed/i.test(message)) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_AUTH_FAILED',
+      sanitizedReason: 'Autentikasi koneksi database NeonDB ditolak.',
+    };
+  }
+
+  if (
+    code === 'P2021' ||
+    code === 'P2022' ||
+    /does not exist|relation .* does not exist|column .* does not exist/i.test(message)
+  ) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_SCHEMA_MISMATCH',
+      sanitizedReason: 'Skema tabel atau kolom NeonDB belum lengkap.',
+    };
+  }
+
+  if (
+    code === 'P1017' ||
+    /Connection terminated|Server has closed the connection|terminating connection|ECONNRESET|socket hang up|Client network socket disconnected|SSL connection|prepared statement/i.test(
+      message,
+    )
+  ) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_CONNECTION_CLOSED',
+      sanitizedReason: 'Koneksi ke NeonDB terputus sementara oleh pooler.',
+    };
+  }
+
+  if (
+    ['P1001', 'P1002', 'P1003', 'P1011', 'P1013', 'P2010'].includes(code) ||
+    name === 'PrismaClientInitializationError' ||
+    name === 'PrismaClientRustPanicError' ||
+    /Can't reach database server|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|tuple concurrently updated|deadlock detected/i.test(
+      message,
+    )
+  ) {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_UNREACHABLE',
+      sanitizedReason: 'Server database NeonDB belum terjangkau.',
+    };
+  }
+
+  if (name === 'PrismaClientUnknownRequestError') {
+    return {
+      isConnectionOrSchema: true,
+      errorCode: 'DB_QUERY_INTERRUPTED',
+      sanitizedReason: 'Koneksi query ke NeonDB terganggu sementara.',
+    };
+  }
+
+  return {
+    isConnectionOrSchema: false,
+    errorCode: 'DB_QUERY_INTERRUPTED',
+    sanitizedReason: 'Kesalahan operasi database.',
+  };
+}
+
+export function isPrismaConnectionOrSchemaError(err: unknown): boolean {
+  return classifyPrismaError(err).isConnectionOrSchema;
+}
+
+async function hasCompleteSchema(client: PrismaClient): Promise<boolean> {
+  try {
+    const tables = await client.$queryRaw<Array<{ name: string }>>`
+      SELECT table_name AS name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('User', 'Unit', 'GalleryItem', 'Article', 'FaqItem', 'MapPoint', 'SiteSettings', 'Inquiry')
+    `;
+    if (tables.length < 8) return false;
+
+    const cols = await client.$queryRaw<Array<{ name: string }>>`
+      SELECT column_name AS name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'SiteSettings'
+        AND column_name IN ('kprSettings', 'initialSeedDone')
+    `;
+    return cols.length >= 2;
+  } catch {
+    return false;
+  }
 }
 
 export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<void> {
+  if (globalForPrisma.schemaVerified) {
+    return;
+  }
+
+  // Read-only check avoids DDL lock contention across concurrent serverless cold starts
+  if (await hasCompleteSchema(client)) {
+    globalForPrisma.schemaVerified = true;
+    return;
+  }
+
   const ddlStatements = [
     `CREATE TABLE IF NOT EXISTS "User" (
       "uid" TEXT NOT NULL PRIMARY KEY,
@@ -191,14 +346,39 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
     )`,
   ];
 
-  for (const sql of ddlStatements) {
-    await client.$executeRawUnsafe(sql);
+  // Serialize DDL migration with a PostgreSQL advisory lock (fallback safely if pooler blocks session locks)
+  let lockAcquired = false;
+  try {
+    await client.$executeRaw`SELECT pg_advisory_lock(74920188)`;
+    lockAcquired = true;
+  } catch {
+    lockAcquired = false;
+  }
+
+  try {
+    if (await hasCompleteSchema(client)) {
+      globalForPrisma.schemaVerified = true;
+      return;
+    }
+    for (const sql of ddlStatements) {
+      await client.$executeRawUnsafe(sql);
+    }
+    globalForPrisma.schemaVerified = true;
+  } finally {
+    if (lockAcquired) {
+      try {
+        await client.$executeRaw`SELECT pg_advisory_unlock(74920188)`;
+      } catch {
+        // Ignore unlock errors on pooled connections
+      }
+    }
   }
 }
 
 export async function connectDatabase(): Promise<boolean> {
   if (!hasValidPostgresUrl()) {
     globalForPrisma.dbReady = false;
+    globalForPrisma.dbErrorCode = 'DB_MISSING_ENV';
     globalForPrisma.dbStatusReason =
       'Variabel DATABASE_URL belum dikonfigurasi atau bukan string koneksi PostgreSQL.';
     console.warn(`[Database] ${globalForPrisma.dbStatusReason}`);
@@ -208,6 +388,7 @@ export async function connectDatabase(): Promise<boolean> {
   const client = getPrismaClient();
   if (!client) {
     globalForPrisma.dbReady = false;
+    globalForPrisma.dbErrorCode = 'DB_UNREACHABLE';
     globalForPrisma.dbStatusReason = 'Klien Prisma gagal diinisialisasi.';
     return false;
   }
@@ -217,14 +398,17 @@ export async function connectDatabase(): Promise<boolean> {
     await client.$queryRaw`SELECT 1`;
     await ensurePostgresSchemaTables(client);
     globalForPrisma.dbReady = true;
+    globalForPrisma.dbErrorCode = 'OK';
     globalForPrisma.dbStatusReason = 'Tersambung ke NeonDB PostgreSQL.';
     console.log('[Database] Connected to NeonDB PostgreSQL.');
     return true;
   } catch (err) {
+    const classified = classifyPrismaError(err);
     globalForPrisma.dbReady = false;
+    globalForPrisma.dbErrorCode = classified.errorCode;
+    globalForPrisma.dbStatusReason = classified.sanitizedReason;
     const message = err instanceof Error ? err.message : 'Unknown connection error';
-    globalForPrisma.dbStatusReason = 'Tidak dapat terhubung ke server database NeonDB PostgreSQL.';
-    console.warn('[Database] Connection failed:', message);
+    console.warn(`[Database] Connection failed (${classified.errorCode}):`, message);
     return false;
   }
 }

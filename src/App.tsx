@@ -69,8 +69,28 @@ function MainApplication() {
     state: 'idle',
     source: 'unknown',
     message: null,
+    errorCode: null,
+    httpStatus: null,
     lastCheckedAt: null,
     authExpired: false,
+    publicStatus: {
+      state: 'idle',
+      source: 'unknown',
+      message: null,
+      errorCode: null,
+      httpStatus: null,
+      failedTopics: [],
+      lastCheckedAt: null,
+    },
+    adminStatus: {
+      state: 'idle',
+      source: 'unknown',
+      message: null,
+      errorCode: null,
+      httpStatus: null,
+      failedTopics: [],
+      lastCheckedAt: null,
+    },
   });
   const [isRetryingSync, setIsRetryingSync] = useState(false);
 
@@ -182,9 +202,9 @@ function MainApplication() {
     };
   }, [isStaffOrAdmin]);
 
-  // Protected Admin-only list subscriptions (inquiries & full users directory)
+  // Protected Admin-only list subscriptions (active ONLY when viewing Admin portal)
   useEffect(() => {
-    if (!isAdminVerified) {
+    if (!isAdminVerified || activeView !== 'admin') {
       setInquiries([]);
       setAllUsers([]);
       return;
@@ -195,7 +215,7 @@ function MainApplication() {
       unsubInquiries();
       unsubUsers();
     };
-  }, [isAdminVerified]);
+  }, [isAdminVerified, activeView]);
 
   // Use DB data once loaded (preserving empty arrays if admin intentionally cleared a list)
   const units = useMemo(() => fsUnits ?? DEFAULT_UNITS, [fsUnits]);
@@ -277,7 +297,8 @@ function MainApplication() {
     }
   };
 
-  const hasSyncIssue = syncStatus.state === 'error' || syncStatus.state === 'degraded';
+  const hasPublicSyncIssue =
+    syncStatus.publicStatus.state === 'error' || syncStatus.publicStatus.state === 'degraded';
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#1C1B18] flex flex-col">
@@ -290,7 +311,7 @@ function MainApplication() {
         />
       )}
 
-      {activeView === 'public' && hasSyncIssue && (
+      {activeView === 'public' && hasPublicSyncIssue && (
         <div
           role="alert"
           className="bg-[#FCECEB] border-b border-[#F2C6C2] text-[#B42318] px-5 md:px-8 py-2.5"
@@ -299,7 +320,7 @@ function MainApplication() {
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span className="font-medium">
-                {syncStatus.message ||
+                {syncStatus.publicStatus.message ||
                   'Koneksi ke database sedang bermasalah. Menampilkan data katalog sementara.'}
               </span>
             </div>
