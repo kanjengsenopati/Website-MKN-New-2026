@@ -1,8 +1,13 @@
 import { CheckCircle2, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { submitInquiry } from '../lib/apiService';
-import { formatDateDdMmmYyyy } from '../lib/formatters';
+import {
+  formatDateDdMmmYyyy,
+  formatWhatsAppDisplay,
+  normalizeWhatsAppNumber,
+} from '../lib/formatters';
 import type { SiteSettings, Unit } from '../types';
+import { MarketingAvatar } from './MarketingAvatar';
 
 interface QuickContactSectionProps {
   settings: SiteSettings;
@@ -146,17 +151,68 @@ export function QuickContactSection({
               </div>
             </div>
 
-            <div className="pt-2">
-              <a
-                href={waHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2.5 px-5 py-3 bg-[#1C1B18] text-[#FAF8F4] text-xs font-semibold rounded-xl hover:bg-[#33302B] transition-colors"
-              >
-                <MessageCircle className="w-4 h-4 text-[#D6C2A8]" />
-                <span>Hubungi Konsultan via WhatsApp Sekarang</span>
-              </a>
-            </div>
+            {(settings.marketingContacts ?? []).length > 0 ? (
+              <div className="pt-4 border-t border-[#E3DDD3] space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#9A6B3F]">
+                    Tim Marketing Resmi
+                  </h3>
+                  <span className="text-[11px] text-[#666159]">
+                    Klik untuk chat WhatsApp langsung
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+                  {(settings.marketingContacts ?? []).map((contact) => {
+                    const normalizedWa = normalizeWhatsAppNumber(contact.whatsappNumber);
+                    const staffWaText = encodeURIComponent(
+                      `Halo ${contact.name} (${settings.developerName}), saya tertarik berkonsultasi mengenai ${interestedUnit}.`,
+                    );
+                    const staffWaHref = `https://wa.me/${normalizedWa}?text=${staffWaText}`;
+                    return (
+                      <a
+                        key={contact.id}
+                        href={staffWaHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-3 p-3 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:border-[#9A6B3F] hover:bg-white transition-colors group"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <MarketingAvatar
+                            name={contact.name}
+                            photoUrl={contact.photoUrl}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-sm font-semibold text-[#1C1B18] truncate">
+                              {contact.name}
+                            </span>
+                            <span className="block text-xs font-mono tabular-nums text-[#666159] mt-0.5">
+                              {formatWhatsAppDisplay(contact.whatsappNumber)}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1B18] text-[#FAF8F4] text-[11px] font-semibold rounded-lg group-hover:bg-[#9A6B3F] transition-colors whitespace-nowrap shrink-0">
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Chat WA</span>
+                        </span>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="pt-2">
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2.5 px-5 py-3 bg-[#1C1B18] text-[#FAF8F4] text-xs font-semibold rounded-xl hover:bg-[#33302B] transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 text-[#D6C2A8]" />
+                  <span>Hubungi Konsultan via WhatsApp Sekarang</span>
+                </a>
+              </div>
+            )}
           </div>
 
           {/* Right Column: Validated Quick Contact Form */}

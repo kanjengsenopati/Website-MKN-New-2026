@@ -126,6 +126,7 @@ export interface MarketingContact {
   id: string;
   name: string;
   whatsappNumber: string;
+  photoUrl?: string;
 }
 
 export const MAX_MARKETING_CONTACTS = 15;

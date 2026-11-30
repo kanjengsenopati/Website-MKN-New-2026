@@ -11,6 +11,7 @@ import {
   DEFAULT_UNITS,
 } from '../data/seedData.ts';
 import { normalizeKprSettings, normalizeWhatsAppNumber } from '../lib/formatters.ts';
+import { isSafeImageSrc, MAX_IMAGE_STRING_LENGTH } from '../lib/imageUpload.ts';
 import type { PrismaClient } from '@prisma/client';
 import {
   classifyPrismaError,
@@ -721,6 +722,19 @@ function validateAndNormalizeSettingsPayload(body: unknown) {
     if (!/^[0-9]{8,20}$/.test(wa)) {
       throw new ValidationError(`Nomor WhatsApp untuk "${name}" tidak valid.`);
     }
+    const rawPhotoUrl = typeof c.photoUrl === 'string' ? c.photoUrl.trim() : '';
+    if (rawPhotoUrl) {
+      if (rawPhotoUrl.length > MAX_IMAGE_STRING_LENGTH) {
+        throw new ValidationError(
+          `Ukuran foto profil untuk "${name}" melebihi batas maksimal.`,
+        );
+      }
+      if (!isSafeImageSrc(rawPhotoUrl)) {
+        throw new ValidationError(
+          `Format URL foto untuk "${name}" tidak valid. Gunakan tautan https://, jalur lokal, atau unggahan gambar JPG/PNG/WebP.`,
+        );
+      }
+    }
     const id =
       typeof c.id === 'string' && c.id.trim()
         ? c.id.trim().slice(0, 80)
@@ -729,6 +743,7 @@ function validateAndNormalizeSettingsPayload(body: unknown) {
       id,
       name: name.slice(0, 100),
       whatsappNumber: wa,
+      ...(rawPhotoUrl ? { photoUrl: rawPhotoUrl } : {}),
     };
   });
 

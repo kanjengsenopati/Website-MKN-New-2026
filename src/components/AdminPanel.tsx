@@ -5,6 +5,8 @@ import {
   Building2,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Compass,
   Database,
   ExternalLink,
@@ -17,6 +19,8 @@ import {
   MapPin,
   Menu,
   MessageCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Settings,
@@ -65,10 +69,12 @@ import {
   normalizeWhatsAppNumber,
   slugifyId,
 } from '../lib/formatters';
+import { AdminMarketingContactRow } from './AdminMarketingContactRow';
 import { NominalInput } from './NominalInput';
 import {
   estimateUnitPayloadBytes,
   formatBytesLabel,
+  isSafeImageSrc,
   MAX_FIRESTORE_DOC_BYTES,
 } from '../lib/imageUpload';
 import {
@@ -143,6 +149,42 @@ const TAB_LABELS: Record<AdminTab, string> = {
   settings: 'Peta & Pengaturan',
 };
 
+const SIDEBAR_PREFS_KEY = 'kn_admin_sidebar_prefs_v1';
+
+interface SidebarPrefs {
+  collapsed: boolean;
+  collapsedGroups: Record<string, boolean>;
+}
+
+function readSidebarPrefs(): SidebarPrefs {
+  if (typeof window === 'undefined') {
+    return { collapsed: false, collapsedGroups: {} };
+  }
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_PREFS_KEY);
+    if (!raw) return { collapsed: false, collapsedGroups: {} };
+    const parsed = JSON.parse(raw) as Partial<SidebarPrefs>;
+    return {
+      collapsed: Boolean(parsed?.collapsed),
+      collapsedGroups:
+        parsed?.collapsedGroups && typeof parsed.collapsedGroups === 'object'
+          ? parsed.collapsedGroups
+          : {},
+    };
+  } catch {
+    return { collapsed: false, collapsedGroups: {} };
+  }
+}
+
+function writeSidebarPrefs(prefs: SidebarPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SIDEBAR_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or iframe restrictions
+  }
+}
+
 function normalizeSettingsForForm(s: SiteSettings): SiteSettings {
   return {
     developerName: s.developerName ?? '',
@@ -156,6 +198,7 @@ function normalizeSettingsForForm(s: SiteSettings): SiteSettings {
       id: c.id,
       name: c.name,
       whatsappNumber: c.whatsappNumber,
+      photoUrl: c.photoUrl ?? '',
     })),
     kprSettings: normalizeKprSettings(s.kprSettings),
     contactEmail: s.contactEmail ?? '',
@@ -262,6 +305,32 @@ export function AdminPanel({
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarPrefs, setSidebarPrefs] = useState<SidebarPrefs>(() => readSidebarPrefs());
+  const sidebarCollapsed = sidebarPrefs.collapsed;
+  const collapsedGroups = sidebarPrefs.collapsedGroups;
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarPrefs((prev) => {
+      const next: SidebarPrefs = { ...prev, collapsed: !prev.collapsed };
+      writeSidebarPrefs(next);
+      return next;
+    });
+  };
+
+  const toggleNavGroup = (groupKey: string) => {
+    setSidebarPrefs((prev) => {
+      const next: SidebarPrefs = {
+        ...prev,
+        collapsedGroups: {
+          ...prev.collapsedGroups,
+          [groupKey]: !prev.collapsedGroups[groupKey],
+        },
+      };
+      writeSidebarPrefs(next);
+      return next;
+    });
+  };
+
   const [statusNotice, setStatusNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -378,6 +447,7 @@ export function AdminPanel({
           id: slugifyId('mkt', 'marketing'),
           name: '',
           whatsappNumber: '',
+          photoUrl: '',
         },
       ],
     }));
@@ -385,7 +455,7 @@ export function AdminPanel({
 
   const handleUpdateMarketingContact = (
     index: number,
-    field: 'name' | 'whatsappNumber',
+    field: 'name' | 'whatsappNumber' | 'photoUrl',
     value: string,
   ) => {
     setSettingsForm((prev) => {
@@ -561,6 +631,7 @@ export function AdminPanel({
   }
 
   const navGroups: Array<{
+    key: string;
     groupLabel: string;
     items: Array<{
       id: AdminTab;
@@ -570,6 +641,7 @@ export function AdminPanel({
     }>;
   }> = [
     {
+      key: 'utama',
       groupLabel: 'Utama',
       items: [
         { id: 'overview', icon: LayoutDashboard, label: 'Ringkasan' },
@@ -586,6 +658,7 @@ export function AdminPanel({
       ],
     },
     {
+      key: 'konten',
       groupLabel: 'Katalog & Konten',
       items: [
         { id: 'units', icon: Building2, label: 'Unit & Tur 360°', count: units.length },
@@ -597,6 +670,7 @@ export function AdminPanel({
     ...(isAdminRole
       ? [
           {
+            key: 'sistem',
             groupLabel: 'Sistem & Akses',
             items: [
               {
@@ -617,131 +691,226 @@ export function AdminPanel({
     setMobileNavOpen(false);
   };
 
-  const renderSidebarInner = () => (
-    <>
-      <div className="space-y-6">
-        {/* Dedicated Admin Portal Brand Lockup */}
-        <div className="pb-4 border-b border-[#E3DDD3] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            {settings.logoUrl ? (
-              <img
-                src={settings.logoUrl}
-                alt={settings.developerName}
-                referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-lg object-cover border border-[#E3DDD3] shrink-0"
-              />
-            ) : (
-              <div className="w-9 h-9 rounded-lg bg-[#1C1B18] text-[#FAF8F4] flex items-center justify-center font-display text-base font-semibold shrink-0">
-                {settings.developerName.slice(0, 1).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0">
-              <p className="font-display text-base font-semibold text-[#1C1B18] truncate leading-tight">
-                {settings.developerName}
-              </p>
-              <p className="text-[11px] font-mono text-[#9A6B3F] mt-0.5">Portal Pengelola</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            aria-label="Tutup menu navigasi"
-            onClick={() => setMobileNavOpen(false)}
-            className="lg:hidden p-1.5 rounded-lg text-[#666159] hover:text-[#1C1B18] hover:bg-[#EAE4D8] cursor-pointer"
+  const renderSidebarInner = (isCollapsedRail: boolean) => {
+    const displayUserLabel = userProfile?.displayName || user.displayName || user.email;
+    return (
+      <>
+        <div className={isCollapsedRail ? 'space-y-4' : 'space-y-6'}>
+          {/* Dedicated Admin Portal Brand Lockup + Corner Collapse/Expand Control */}
+          <div
+            className={`pb-4 border-b border-[#E3DDD3] flex ${
+              isCollapsedRail
+                ? 'flex-col items-center gap-3'
+                : 'items-center justify-between gap-2'
+            }`}
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            <div
+              className={`flex items-center ${isCollapsedRail ? 'justify-center' : 'gap-3 min-w-0'}`}
+              title={isCollapsedRail ? `${settings.developerName} · Portal Pengelola` : undefined}
+            >
+              {settings.logoUrl ? (
+                <img
+                  src={settings.logoUrl}
+                  alt={settings.developerName}
+                  referrerPolicy="no-referrer"
+                  className="w-9 h-9 rounded-lg object-cover border border-[#E3DDD3] shrink-0"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-lg bg-[#1C1B18] text-[#FAF8F4] flex items-center justify-center font-display text-base font-semibold shrink-0">
+                  {settings.developerName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              {!isCollapsedRail && (
+                <div className="min-w-0">
+                  <p className="font-display text-base font-semibold text-[#1C1B18] truncate leading-tight">
+                    {settings.developerName}
+                  </p>
+                  <p className="text-[11px] font-mono text-[#9A6B3F] mt-0.5">Portal Pengelola</p>
+                </div>
+              )}
+            </div>
 
-        {/* Grouped Navigation */}
-        <nav aria-label="Navigasi Portal Admin" className="space-y-5">
-          {navGroups.map((group) => (
-            <div key={group.groupLabel}>
-              <p className="px-3 mb-1.5 text-[11px] font-medium text-[#666159]">
-                {group.groupLabel}
-              </p>
-              <div className="space-y-1">
-                {group.items.map((tab) => {
-                  const Icon = tab.icon;
-                  const active = activeTab === tab.id;
-                  return (
+            {/* Desktop Corner Toggle */}
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={isCollapsedRail ? 'Perlebar sidebar menu' : 'Ciutkan sidebar menu'}
+              title={isCollapsedRail ? 'Perlebar sidebar menu' : 'Ciutkan sidebar menu'}
+              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#666159] hover:text-[#1C1B18] hover:bg-[#EAE4D8] transition-colors shrink-0 cursor-pointer"
+            >
+              {isCollapsedRail ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+
+            {/* Mobile Drawer Close */}
+            <button
+              type="button"
+              aria-label="Tutup menu navigasi"
+              onClick={() => setMobileNavOpen(false)}
+              className="lg:hidden p-1.5 rounded-lg text-[#666159] hover:text-[#1C1B18] hover:bg-[#EAE4D8] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Grouped Accordion Navigation (or Compact Icon Rail when collapsed) */}
+          <nav
+            aria-label="Navigasi Portal Admin"
+            className={isCollapsedRail ? 'space-y-3' : 'space-y-4'}
+          >
+            {navGroups.map((group, groupIndex) => {
+              const isGroupClosed = Boolean(collapsedGroups[group.key]);
+              const showGroupItems = isCollapsedRail || !isGroupClosed;
+              return (
+                <div
+                  key={group.key}
+                  className={
+                    isCollapsedRail && groupIndex > 0 ? 'pt-3 border-t border-[#E3DDD3]' : ''
+                  }
+                >
+                  {!isCollapsedRail && (
                     <button
-                      key={tab.id}
                       type="button"
-                      onClick={() => handleSelectTab(tab.id)}
-                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-[#1C1B18] text-[#FAF8F4]'
-                          : 'text-[#524E46] hover:bg-[#EAE4D8] hover:text-[#1C1B18]'
-                      }`}
+                      onClick={() => toggleNavGroup(group.key)}
+                      aria-expanded={!isGroupClosed}
+                      className="w-full px-3 py-1 mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-[#666159] hover:text-[#1C1B18] rounded-lg transition-colors cursor-pointer"
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{tab.label}</span>
-                      </span>
-                      {typeof tab.count === 'number' && (
-                        <span
-                          className={`font-mono text-[11px] tabular-nums ${
-                            active ? 'text-[#D6C2A8]' : 'text-[#666159]'
-                          }`}
-                        >
-                          {tab.count}
-                        </span>
+                      <span className="truncate">{group.groupLabel}</span>
+                      {isGroupClosed ? (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                       )}
                     </button>
-                  );
-                })}
-              </div>
+                  )}
+
+                  {showGroupItems && (
+                    <div className="space-y-1">
+                      {group.items.map((tab) => {
+                        const Icon = tab.icon;
+                        const active = activeTab === tab.id;
+                        const tooltipText =
+                          typeof tab.count === 'number'
+                            ? `${tab.label} (${tab.count})`
+                            : tab.label;
+
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => handleSelectTab(tab.id)}
+                            aria-label={tab.label}
+                            title={isCollapsedRail ? tooltipText : undefined}
+                            className={`w-full flex items-center rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isCollapsedRail
+                                ? 'justify-center h-10 px-0'
+                                : 'justify-between gap-2.5 px-3 py-2.5'
+                            } ${
+                              active
+                                ? 'bg-[#1C1B18] text-[#FAF8F4]'
+                                : 'text-[#524E46] hover:bg-[#EAE4D8] hover:text-[#1C1B18]'
+                            }`}
+                          >
+                            <span
+                              className={`flex items-center ${
+                                isCollapsedRail ? 'justify-center' : 'gap-2.5 min-w-0'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4 shrink-0" />
+                              {!isCollapsedRail && <span className="truncate">{tab.label}</span>}
+                            </span>
+                            {!isCollapsedRail && typeof tab.count === 'number' && (
+                              <span
+                                className={`font-mono text-[11px] tabular-nums ${
+                                  active ? 'text-[#D6C2A8]' : 'text-[#666159]'
+                                }`}
+                              >
+                                {tab.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Profile & Session Controls */}
+        <div className="pt-4 mt-6 border-t border-[#E3DDD3] space-y-3">
+          {isCollapsedRail ? (
+            <div
+              className="mx-auto w-9 h-9 rounded-full bg-[#EAE4D8] border border-[#E3DDD3] flex items-center justify-center text-xs font-semibold text-[#1C1B18]"
+              title={`${displayUserLabel} (${
+                effectiveRole === 'admin' ? 'Administrator' : 'Staf Konten'
+              } · ${user.email})`}
+            >
+              {displayUserLabel.slice(0, 1).toUpperCase()}
             </div>
-          ))}
-        </nav>
-      </div>
+          ) : (
+            <div className="px-1">
+              <p className="text-xs font-semibold text-[#1C1B18] truncate">{displayUserLabel}</p>
+              <p className="text-[11px] text-[#666159] truncate mt-0.5">
+                {effectiveRole === 'admin' ? 'Administrator' : 'Staf Konten'} · {user.email}
+              </p>
+            </div>
+          )}
 
-      {/* Bottom Profile & Session Controls */}
-      <div className="pt-5 mt-6 border-t border-[#E3DDD3] space-y-3">
-        <div className="px-1">
-          <p className="text-xs font-semibold text-[#1C1B18] truncate">
-            {userProfile?.displayName || user.displayName || user.email}
-          </p>
-          <p className="text-[11px] text-[#666159] truncate mt-0.5">
-            {effectiveRole === 'admin' ? 'Administrator' : 'Staf Konten'} · {user.email}
-          </p>
+          <div className="flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                onExitAdmin();
+              }}
+              aria-label="Lihat Situs"
+              title={isCollapsedRail ? 'Lihat Situs' : undefined}
+              className={`w-full inline-flex items-center text-xs font-medium text-[#1C1B18] bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:bg-white transition-colors whitespace-nowrap cursor-pointer ${
+                isCollapsedRail ? 'justify-center h-10 px-0' : 'justify-between gap-2 px-3 py-2'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <ExternalLink className="w-3.5 h-3.5 text-[#9A6B3F] shrink-0" />
+                {!isCollapsedRail && <span>Lihat Situs</span>}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                onLogout();
+              }}
+              aria-label="Keluar Sesi Admin"
+              title={isCollapsedRail ? 'Keluar Sesi Admin' : undefined}
+              className={`w-full inline-flex items-center text-xs font-medium text-[#B42318] hover:bg-[#FCECEB] rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                isCollapsedRail ? 'justify-center h-10 px-0' : 'gap-2 px-3 py-2'
+              }`}
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              {!isCollapsedRail && <span>Keluar Sesi Admin</span>}
+            </button>
+          </div>
         </div>
-
-        <div className="flex flex-col gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setMobileNavOpen(false);
-              onExitAdmin();
-            }}
-            className="w-full inline-flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-[#1C1B18] bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:bg-white transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2">
-              <ExternalLink className="w-3.5 h-3.5 text-[#9A6B3F]" />
-              <span>Lihat Situs</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMobileNavOpen(false);
-              onLogout();
-            }}
-            className="w-full inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#B42318] hover:bg-[#FCECEB] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar Sesi Admin</span>
-          </button>
-        </div>
-      </div>
-    </>
-  );
+      </>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] flex flex-col lg:flex-row">
-      {/* Desktop Dedicated Light Warm Sidebar */}
-      <aside className="hidden lg:flex lg:w-[260px] lg:sticky lg:top-0 lg:h-screen bg-[#F2EFE9] border-r border-[#E3DDD3] p-5 flex-col justify-between shrink-0 overflow-y-auto">
-        {renderSidebarInner()}
+      {/* Desktop Collapsible Light Warm Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:sticky lg:top-0 lg:h-screen bg-[#F2EFE9] border-r border-[#E3DDD3] flex-col justify-between shrink-0 overflow-y-auto transition-[width] duration-150 ease-out ${
+          sidebarCollapsed ? 'lg:w-[76px] px-3 py-5' : 'lg:w-[260px] p-5'
+        }`}
+      >
+        {renderSidebarInner(sidebarCollapsed)}
       </aside>
 
       {/* Mobile Slide-Over Navigation Drawer */}
@@ -757,7 +926,7 @@ export function AdminPanel({
             onClick={() => setMobileNavOpen(false)}
           />
           <aside className="relative z-10 w-72 max-w-[85vw] h-full bg-[#F2EFE9] border-r border-[#E3DDD3] p-5 flex flex-col justify-between overflow-y-auto">
-            {renderSidebarInner()}
+            {renderSidebarInner(false)}
           </aside>
         </div>
       )}
@@ -774,6 +943,20 @@ export function AdminPanel({
               className="lg:hidden w-9 h-9 rounded-lg bg-[#F2EFE9] border border-[#E3DDD3] flex items-center justify-center text-[#1C1B18] shrink-0 cursor-pointer"
             >
               <Menu className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? 'Perlebar sidebar menu' : 'Ciutkan sidebar menu'}
+              title={sidebarCollapsed ? 'Perlebar sidebar menu' : 'Ciutkan sidebar menu'}
+              className="hidden lg:inline-flex w-9 h-9 rounded-lg bg-[#F2EFE9] border border-[#E3DDD3] items-center justify-center text-[#1C1B18] hover:bg-[#EAE4D8] transition-colors shrink-0 cursor-pointer"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
             </button>
             <div className="flex items-center gap-2 text-xs min-w-0">
               <span className="font-mono text-[#666159] hidden sm:inline whitespace-nowrap">
@@ -812,7 +995,11 @@ export function AdminPanel({
         </header>
 
         {/* Main Workspace Content */}
-        <main className="flex-1 p-5 md:p-8 max-w-6xl w-full">
+        <main
+          className={`flex-1 p-5 md:p-8 w-full ${
+            sidebarCollapsed ? 'max-w-7xl' : 'max-w-6xl'
+          }`}
+        >
           {/* Page Title Strip */}
           <div className="pb-5 mb-6 border-b border-[#E3DDD3] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
             <div>
@@ -3256,8 +3443,8 @@ export function AdminPanel({
                       </h3>
                     </div>
                     <p className="text-xs text-[#666159] mt-0.5">
-                      Semua kontak marketing di bawah ini otomatis ditampilkan di setiap kartu
-                      Hunian dan modal Detail Unit.
+                      Semua kontak marketing beserta foto profilnya otomatis tampil di kartu Unit,
+                      modal Detail Unit, dan seksi Kontak Cepat publik.
                     </p>
                   </div>
                   <button
@@ -3287,93 +3474,19 @@ export function AdminPanel({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {marketingContactsList.map((contact, idx) => {
-                      const normalizedPreview = normalizeWhatsAppNumber(contact.whatsappNumber);
-                      const isWaValid = /^[0-9]{8,20}$/.test(normalizedPreview);
-                      return (
-                        <div
-                          key={contact.id}
-                          className="p-3.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-                        >
-                          <div className="md:col-span-5">
-                            <label className="block text-[11px] font-medium text-[#666159] mb-1">
-                              <span className="font-mono text-[#9A6B3F] mr-1.5">
-                                {String(idx + 1).padStart(2, '0')}.
-                              </span>
-                              Nama Marketing *
-                            </label>
-                            <input
-                              type="text"
-                              value={contact.name}
-                              onChange={(e) =>
-                                handleUpdateMarketingContact(idx, 'name', e.target.value)
-                              }
-                              placeholder="Contoh: Raka Pratama"
-                              className="w-full px-3 py-2 text-sm bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
-                            />
-                          </div>
-
-                          <div className="md:col-span-5">
-                            <label className="block text-[11px] font-medium text-[#666159] mb-1">
-                              Nomor WhatsApp (cth: 0812xxx atau 62812xxx) *
-                            </label>
-                            <input
-                              type="tel"
-                              value={contact.whatsappNumber}
-                              onChange={(e) =>
-                                handleUpdateMarketingContact(
-                                  idx,
-                                  'whatsappNumber',
-                                  e.target.value,
-                                )
-                              }
-                              placeholder="6281188990024"
-                              className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#E3DDD3] rounded-lg focus:outline-none focus:border-[#9A6B3F]"
-                            />
-                            {contact.whatsappNumber.trim() !== '' && (
-                              <span
-                                className={`block text-[11px] font-mono mt-1 ${
-                                  isWaValid ? 'text-[#2E6F40]' : 'text-[#B42318]'
-                                }`}
-                              >
-                                {isWaValid
-                                  ? `Siap dipakai: ${formatWhatsAppDisplay(normalizedPreview)}`
-                                  : 'Minimal 8 digit angka yang valid'}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="md:col-span-2 flex items-center justify-end gap-1.5 pb-0.5">
-                            <button
-                              type="button"
-                              aria-label="Geser ke atas"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveMarketingContact(idx, -1)}
-                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Geser ke bawah"
-                              disabled={idx === marketingContactsList.length - 1}
-                              onClick={() => handleMoveMarketingContact(idx, 1)}
-                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#666159] hover:text-[#1C1B18] disabled:opacity-40 cursor-pointer"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Hapus ${contact.name || 'kontak'}`}
-                              onClick={() => handleRemoveMarketingContact(idx)}
-                              className="p-2 bg-white border border-[#E3DDD3] rounded-lg text-[#B42318] hover:bg-[#FCECEB] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {marketingContactsList.map((contact, idx) => (
+                      <AdminMarketingContactRow
+                        key={contact.id}
+                        contact={contact}
+                        index={idx}
+                        total={marketingContactsList.length}
+                        onUpdate={handleUpdateMarketingContact}
+                        onMove={handleMoveMarketingContact}
+                        onRemove={handleRemoveMarketingContact}
+                        onProcessingChange={handleImageProcessing}
+                        onFeedback={notify}
+                      />
+                    ))}
                   </div>
                 )}
               </div>
@@ -3616,6 +3729,14 @@ export function AdminPanel({
                         );
                         return;
                       }
+                      const trimmedPhoto = (entry.photoUrl ?? '').trim();
+                      if (trimmedPhoto && !isSafeImageSrc(trimmedPhoto)) {
+                        notify(
+                          'err',
+                          `URL foto untuk "${entry.name.trim()}" tidak valid. Gunakan https://, jalur lokal, atau unggahan gambar.`,
+                        );
+                        return;
+                      }
                     }
 
                     if (
@@ -3670,7 +3791,7 @@ export function AdminPanel({
                   }}
                   className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
                 >
-                  {isImageProcessing ? 'Mengoptimalkan Logo...' : 'Simpan Pengaturan Situs'}
+                  {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Pengaturan Situs'}
                 </button>
               </div>
             </section>

@@ -3,7 +3,7 @@ import type { Unit } from '../types';
 export const MAX_IMAGE_STRING_LENGTH = 350_000;
 export const MAX_FIRESTORE_DOC_BYTES = 880_000;
 
-export type ImageUploadProfile = 'standard' | 'panorama' | 'logo';
+export type ImageUploadProfile = 'standard' | 'panorama' | 'logo' | 'avatar';
 
 export interface UploadedImageResult {
   dataUrl: string;
@@ -51,10 +51,38 @@ const PROFILE_CONFIG: Record<
     targetMaxBytes: 45 * 1024,
     hardMaxChars: 120_000,
   },
+  avatar: {
+    maxWidth: 360,
+    maxHeight: 360,
+    targetMaxBytes: 35 * 1024,
+    hardMaxChars: 85_000,
+  },
 };
+
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(jpeg|jpg|png|webp|avif);base64,[A-Za-z0-9+/=]+$/i;
 
 export function isDataImageUrl(url: string): boolean {
   return typeof url === 'string' && url.startsWith('data:image/');
+}
+
+export function isSafeImageSrc(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > MAX_IMAGE_STRING_LENGTH) return false;
+  // Disallow whitespace/control characters that could disguise schemes
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
+
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//');
+  }
+  if (/^https?:\/\/\S+$/i.test(trimmed)) {
+    return true;
+  }
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 export function estimateDataUrlBytes(dataUrl: string): number {
@@ -189,8 +217,9 @@ export async function processImageFile(
 
   // Second pass downscale if still heavier than desired target
   if (result.bytes > cfg.targetMaxBytes || result.dataUrl.length > cfg.hardMaxChars) {
-    targetW = Math.max(320, Math.round(targetW * 0.78));
-    targetH = Math.max(200, Math.round(targetH * 0.78));
+    const downscale = scale * 0.78;
+    targetW = Math.max(120, Math.round(naturalW * downscale));
+    targetH = Math.max(120, Math.round(naturalH * downscale));
     result = renderScaledCandidate(
       img,
       targetW,

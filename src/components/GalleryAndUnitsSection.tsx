@@ -30,6 +30,7 @@ import type {
   Unit,
   UnitStatus,
 } from '../types';
+import { MarketingAvatar } from './MarketingAvatar';
 import { ResilientImage } from './ResilientImage';
 
 interface GalleryAndUnitsSectionProps {
@@ -337,8 +338,12 @@ export function GalleryAndUnitsSection({
                             rel="noopener noreferrer"
                             className="flex items-center justify-between gap-2 px-3 py-2 bg-[#F2EFE9]/75 border border-[#E3DDD3] rounded-lg hover:border-[#9A6B3F] hover:bg-white transition-colors group"
                           >
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <MessageCircle className="w-3.5 h-3.5 text-[#9A6B3F] shrink-0" />
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <MarketingAvatar
+                                name={contact.name}
+                                photoUrl={contact.photoUrl}
+                                size="sm"
+                              />
                               <span className="text-xs font-medium text-[#1C1B18] truncate">
                                 {contact.name}
                               </span>
@@ -799,13 +804,20 @@ export function GalleryAndUnitsSection({
                         rel="noopener noreferrer"
                         className="flex items-center justify-between gap-3 p-3.5 bg-[#F2EFE9]/75 border border-[#E3DDD3] rounded-xl hover:border-[#9A6B3F] hover:bg-white transition-colors group"
                       >
-                        <div className="min-w-0">
-                          <span className="block text-sm font-semibold text-[#1C1B18] truncate">
-                            {contact.name}
-                          </span>
-                          <span className="block text-xs font-mono tabular-nums text-[#666159] mt-0.5">
-                            {formatWhatsAppDisplay(contact.whatsappNumber)}
-                          </span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <MarketingAvatar
+                            name={contact.name}
+                            photoUrl={contact.photoUrl}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-sm font-semibold text-[#1C1B18] truncate">
+                              {contact.name}
+                            </span>
+                            <span className="block text-xs font-mono tabular-nums text-[#666159] mt-0.5">
+                              {formatWhatsAppDisplay(contact.whatsappNumber)}
+                            </span>
+                          </div>
                         </div>
                         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1B18] text-[#FAF8F4] text-[11px] font-semibold rounded-lg group-hover:bg-[#9A6B3F] transition-colors whitespace-nowrap shrink-0">
                           <MessageCircle className="w-3.5 h-3.5" />
