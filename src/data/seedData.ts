@@ -152,6 +152,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   unitsDeliveredLabel: '340+ Unit',
   masterplanAreaLabel: '24 Hektar',
   greenSpaceLabel: '42% Area Hijau',
+  showUnitAvailability: true,
   kprSettings: {
     annualInterestRatePercent: 6.5,
     minDpPercent: 10,

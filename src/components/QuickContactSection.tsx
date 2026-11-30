@@ -320,7 +320,8 @@ export function QuickContactSection({
                   <option value="Konsultasi Umum Kawasan">Konsultasi Umum Kawasan</option>
                   {units.map((u) => (
                     <option key={u.id} value={u.name}>
-                      {u.name} ({u.typeLabel} · {u.status})
+                      {u.name} ({u.typeLabel}
+                      {settings.showUnitAvailability !== false ? ` · ${u.status}` : ''})
                     </option>
                   ))}
                 </select>

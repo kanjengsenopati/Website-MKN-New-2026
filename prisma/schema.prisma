@@ -102,6 +102,7 @@ model SiteSettings {
   whatsappNumber      String
   marketingContacts   Json?
   kprSettings         Json?
+  showUnitAvailability Boolean @default(true)
   contactEmail        String
   operatingHours      String
   mapsExternalUrl     String

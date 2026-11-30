@@ -151,6 +151,7 @@ export interface SiteSettings {
   whatsappNumber: string;
   marketingContacts?: MarketingContact[];
   kprSettings?: KprSettings;
+  showUnitAvailability?: boolean;
   contactEmail: string;
   operatingHours: string;
   mapsExternalUrl: string;

@@ -461,6 +461,7 @@ function MainApplication() {
             marketingContacts={settings.marketingContacts ?? []}
             developerName={settings.developerName}
             kprSettings={settings.kprSettings}
+            showUnitAvailability={settings.showUnitAvailability !== false}
             onLaunchTour={(unit, roomId) => setModalTourState({ unitId: unit.id, roomId })}
             onScheduleUnit={handleScheduleUnit}
           />

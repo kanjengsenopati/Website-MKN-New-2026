@@ -201,6 +201,7 @@ function normalizeSettingsForForm(s: SiteSettings): SiteSettings {
       photoUrl: c.photoUrl ?? '',
     })),
     kprSettings: normalizeKprSettings(s.kprSettings),
+    showUnitAvailability: s.showUnitAvailability !== false,
     contactEmail: s.contactEmail ?? '',
     operatingHours: s.operatingHours ?? '',
     mapsExternalUrl: s.mapsExternalUrl ?? '',
@@ -478,10 +479,131 @@ export function AdminPanel({
   };
 
   const handleRemoveMarketingContact = (index: number) => {
-    setSettingsForm((prev) => ({
-      ...prev,
-      marketingContacts: (prev.marketingContacts ?? []).filter((_, i) => i !== index),
-    }));
+    setSettingsForm((prev) => {
+      const next = [...(prev.marketingContacts ?? [])];
+      next.splice(index, 1);
+      return { ...prev, marketingContacts: next };
+    });
+  };
+
+  const [settingsSubTab, setSettingsSubTab] = useState<'profile' | 'marketing' | 'kpr' | 'mapPoints'>('profile');
+
+  const lastSyncedObj = useMemo(() => {
+    try {
+      return JSON.parse(lastSyncedSettingsJson) as Partial<SiteSettings>;
+    } catch {
+      return {};
+    }
+  }, [lastSyncedSettingsJson]);
+
+  const isProfileDirty = useMemo(() => {
+    if (!lastSyncedObj) return false;
+    return (
+      settingsForm.developerName !== (lastSyncedObj.developerName ?? '') ||
+      settingsForm.logoUrl !== (lastSyncedObj.logoUrl ?? '') ||
+      settingsForm.tagline !== (lastSyncedObj.tagline ?? '') ||
+      settingsForm.heroHeadline !== (lastSyncedObj.heroHeadline ?? '') ||
+      settingsForm.heroSubheadline !== (lastSyncedObj.heroSubheadline ?? '') ||
+      settingsForm.officeAddress !== (lastSyncedObj.officeAddress ?? '') ||
+      settingsForm.whatsappNumber !== (lastSyncedObj.whatsappNumber ?? '') ||
+      settingsForm.contactEmail !== (lastSyncedObj.contactEmail ?? '') ||
+      settingsForm.operatingHours !== (lastSyncedObj.operatingHours ?? '') ||
+      settingsForm.mapsExternalUrl !== (lastSyncedObj.mapsExternalUrl ?? '') ||
+      settingsForm.unitsDeliveredLabel !== (lastSyncedObj.unitsDeliveredLabel ?? '') ||
+      settingsForm.masterplanAreaLabel !== (lastSyncedObj.masterplanAreaLabel ?? '') ||
+      settingsForm.greenSpaceLabel !== (lastSyncedObj.greenSpaceLabel ?? '') ||
+      (settingsForm.showUnitAvailability !== false) !== (lastSyncedObj.showUnitAvailability !== false)
+    );
+  }, [settingsForm, lastSyncedObj]);
+
+  const isMarketingDirty = useMemo(() => {
+    return (
+      JSON.stringify(settingsForm.marketingContacts ?? []) !==
+      JSON.stringify(lastSyncedObj?.marketingContacts ?? [])
+    );
+  }, [settingsForm.marketingContacts, lastSyncedObj]);
+
+  const isKprDirty = useMemo(() => {
+    return (
+      JSON.stringify(normalizeKprSettings(settingsForm.kprSettings)) !==
+      JSON.stringify(normalizeKprSettings(lastSyncedObj?.kprSettings))
+    );
+  }, [settingsForm.kprSettings, lastSyncedObj]);
+
+  const handleSaveSettings = async () => {
+    for (let i = 0; i < marketingContactsList.length; i += 1) {
+      const entry = marketingContactsList[i];
+      if (entry.name.trim().length < 2) {
+        notify('err', `Nama marketing #${i + 1} wajib diisi minimal 2 karakter.`);
+        return;
+      }
+      const normalized = normalizeWhatsAppNumber(entry.whatsappNumber);
+      if (!/^[0-9]{8,20}$/.test(normalized)) {
+        notify(
+          'err',
+          `Nomor WhatsApp untuk "${entry.name.trim()}" belum valid (minimal 8 digit angka).`,
+        );
+        return;
+      }
+      const trimmedPhoto = (entry.photoUrl ?? '').trim();
+      if (trimmedPhoto && !isSafeImageSrc(trimmedPhoto)) {
+        notify(
+          'err',
+          `URL foto untuk "${entry.name.trim()}" tidak valid. Gunakan https://, jalur lokal, atau unggahan gambar.`,
+        );
+        return;
+      }
+    }
+
+    if (
+      !Number.isFinite(kprForm.annualInterestRatePercent) ||
+      kprForm.annualInterestRatePercent < 0.5 ||
+      kprForm.annualInterestRatePercent > 25
+    ) {
+      notify('err', 'Suku bunga KPR harus berada di antara 0,5% hingga 25% p.a.');
+      return;
+    }
+    if (
+      !Number.isFinite(kprForm.minDpPercent) ||
+      !Number.isFinite(kprForm.defaultDpPercent) ||
+      !Number.isFinite(kprForm.maxDpPercent) ||
+      kprForm.minDpPercent < 5 ||
+      kprForm.maxDpPercent > 80 ||
+      kprForm.minDpPercent > kprForm.defaultDpPercent ||
+      kprForm.defaultDpPercent > kprForm.maxDpPercent
+    ) {
+      notify(
+        'err',
+        'Batas DP tidak valid. Pastikan 5% ≤ DP Minimal ≤ DP Default ≤ DP Maksimal ≤ 80%.',
+      );
+      return;
+    }
+    if (kprForm.tenorOptionsYears.length === 0) {
+      notify('err', 'Pilih minimal 1 opsi tenor KPR.');
+      return;
+    }
+
+    const payloadToSave: SiteSettings = {
+      ...normalizeSettingsForForm(settingsForm),
+      kprSettings: normalizeKprSettings(kprForm),
+    };
+
+    setIsBusy(true);
+    try {
+      const saved = await saveSiteSettings(payloadToSave);
+      const normalizedSaved = normalizeSettingsForForm(saved);
+      setSettingsForm(normalizedSaved);
+      setLastSyncedSettingsJson(JSON.stringify(normalizedSaved));
+      setHasRemoteSettingsUpdate(false);
+      notify(
+        'ok',
+        'Pengaturan situs, kontak marketing, dan suku bunga KPR berhasil disimpan.',
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const isAdminRole = effectiveRole === 'admin';
@@ -1611,6 +1733,81 @@ export function AdminPanel({
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Unit Baru</span>
+              </button>
+            </div>
+
+            {/* Quick Availability Status Visibility Banner */}
+            <div className="p-4 bg-white border border-[#E3DDD3] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    settingsForm.showUnitAvailability !== false ? 'bg-[#2E6F40]' : 'bg-[#B4690E]'
+                  }`}
+                />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#1C1B18]">
+                      Status Ketersediaan Unit di Halaman Publik
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        settingsForm.showUnitAvailability !== false
+                          ? 'bg-[#E9F3EC] text-[#1E4F2C]'
+                          : 'bg-[#FCECEB] text-[#B42318]'
+                      }`}
+                    >
+                      {settingsForm.showUnitAvailability !== false ? 'Tampil (On)' : 'Tersembunyi (Off)'}
+                    </span>
+                  </div>
+                  <span className="block text-[11px] text-[#666159] mt-0.5">
+                    {settingsForm.showUnitAvailability !== false
+                      ? "Status 'Tersedia', 'Terbatas', dan 'Terjual' aktif di kartu, modal, dan filter katalog publik."
+                      : 'Status unit disembunyikan dari pengunjung publik di seluruh halaman katalog dan formulir.'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={async () => {
+                  const nextVal = settingsForm.showUnitAvailability === false;
+                  const updated: SiteSettings = {
+                    ...settingsForm,
+                    showUnitAvailability: nextVal,
+                  };
+                  setSettingsForm(updated);
+                  setIsBusy(true);
+                  try {
+                    const saved = await saveSiteSettings(updated);
+                    const normalizedSaved = normalizeSettingsForForm(saved);
+                    setSettingsForm(normalizedSaved);
+                    setLastSyncedSettingsJson(JSON.stringify(normalizedSaved));
+                    notify(
+                      'ok',
+                      `Status ketersediaan unit di publik sekarang: ${
+                        nextVal ? 'Tampil (On)' : 'Tersembunyi (Off)'
+                      }.`,
+                    );
+                  } catch (err) {
+                    notify(
+                      'err',
+                      err instanceof Error ? err.message : 'Gagal memperbarui status ketersediaan.',
+                    );
+                  } finally {
+                    setIsBusy(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                  settingsForm.showUnitAvailability !== false
+                    ? 'bg-[#FAF8F4] text-[#1C1B18] border-[#D6CFC4] hover:bg-[#EAE4D8]'
+                    : 'bg-[#1C1B18] text-white border-[#1C1B18] hover:bg-[#33302B]'
+                }`}
+              >
+                <span>
+                  {settingsForm.showUnitAvailability !== false
+                    ? 'Ubah ke Tersembunyi (Off)'
+                    : 'Ubah ke Tampil (On)'}
+                </span>
               </button>
             </div>
 
@@ -3199,9 +3396,124 @@ export function AdminPanel({
 
         {/* TAB 6: MAP POINTS & SITE SETTINGS (Admin Only) */}
         {activeTab === 'settings' && isAdminRole && (
-          <div className="space-y-10">
-            {/* Developer Profile & Quick Contact Settings */}
-            <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+          <div className="space-y-6">
+            {/* Horizontal Sub-tabs Navigation Bar */}
+            <div className="flex flex-wrap items-center gap-2 p-1.5 bg-[#FAF8F4] border border-[#E3DDD3] rounded-2xl">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'profile'}
+                onClick={() => setSettingsSubTab('profile')}
+                className={`relative inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'profile'
+                    ? 'bg-[#1C1B18] text-[#FAF8F4] shadow-sm'
+                    : 'text-[#666159] hover:text-[#1C1B18] hover:bg-[#F2EFE9]'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Profil & Tampilan</span>
+                {isProfileDirty && (
+                  <span
+                    aria-label="Ada perubahan belum disimpan"
+                    className="w-2 h-2 rounded-full bg-[#B4690E] shrink-0"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'marketing'}
+                onClick={() => setSettingsSubTab('marketing')}
+                className={`relative inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'marketing'
+                    ? 'bg-[#1C1B18] text-[#FAF8F4] shadow-sm'
+                    : 'text-[#666159] hover:text-[#1C1B18] hover:bg-[#F2EFE9]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Multi Marketing</span>
+                <span
+                  className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-md ${
+                    settingsSubTab === 'marketing'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#EAE4D8] text-[#666159]'
+                  }`}
+                >
+                  {marketingContactsList.length}
+                </span>
+                {isMarketingDirty && (
+                  <span
+                    aria-label="Ada perubahan belum disimpan"
+                    className="w-2 h-2 rounded-full bg-[#B4690E] shrink-0"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'kpr'}
+                onClick={() => setSettingsSubTab('kpr')}
+                className={`relative inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'kpr'
+                    ? 'bg-[#1C1B18] text-[#FAF8F4] shadow-sm'
+                    : 'text-[#666159] hover:text-[#1C1B18] hover:bg-[#F2EFE9]'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>Suku Bunga & KPR</span>
+                <span
+                  className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-md ${
+                    settingsSubTab === 'kpr'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#EAE4D8] text-[#666159]'
+                  }`}
+                >
+                  {kprForm.annualInterestRatePercent}%
+                </span>
+                {isKprDirty && (
+                  <span
+                    aria-label="Ada perubahan belum disimpan"
+                    className="w-2 h-2 rounded-full bg-[#B4690E] shrink-0"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'mapPoints'}
+                onClick={() => setSettingsSubTab('mapPoints')}
+                className={`relative inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'mapPoints'
+                    ? 'bg-[#1C1B18] text-[#FAF8F4] shadow-sm'
+                    : 'text-[#666159] hover:text-[#1C1B18] hover:bg-[#F2EFE9]'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Titik Peta Lokasi & Fasilitas</span>
+                <span
+                  className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-md ${
+                    settingsSubTab === 'mapPoints'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#EAE4D8] text-[#666159]'
+                  }`}
+                >
+                  {mapPoints.length}
+                </span>
+                {mapPointEditor.isDirty && (
+                  <span
+                    aria-label="Ada perubahan belum disimpan"
+                    className="w-2 h-2 rounded-full bg-[#B4690E] shrink-0"
+                  />
+                )}
+              </button>
+            </div>
+
+            {/* SUB-TAB 1: PROFIL & TAMPILAN */}
+            {settingsSubTab === 'profile' && (
+              <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E3DDD3]">
                 <div>
                   <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
@@ -3431,34 +3743,109 @@ export function AdminPanel({
                 </div>
               </div>
 
-              {/* Multi-Marketing Contacts Editor */}
-              <div className="pt-5 border-t border-[#E3DDD3] space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <MessageCircle className="w-4 h-4 text-[#9A6B3F]" />
-                      <h3 className="text-sm font-semibold text-[#1C1B18]">
-                        Kontak Multi-Marketing Hunian ({marketingContactsList.length}/
-                        {MAX_MARKETING_CONTACTS})
-                      </h3>
-                    </div>
-                    <p className="text-xs text-[#666159] mt-0.5">
-                      Semua kontak marketing beserta foto profilnya otomatis tampil di kartu Unit,
-                      modal Detail Unit, dan seksi Kontak Cepat publik.
-                    </p>
+              {/* Unit Availability Status Visibility Toggle */}
+              <div className="p-4 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        settingsForm.showUnitAvailability !== false ? 'bg-[#2E6F40]' : 'bg-[#B4690E]'
+                      }`}
+                    />
+                    <h3 className="text-xs font-semibold text-[#1C1B18]">
+                      Status Ketersediaan Unit di Halaman Publik
+                    </h3>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        settingsForm.showUnitAvailability !== false
+                          ? 'bg-[#E9F3EC] text-[#1E4F2C]'
+                          : 'bg-[#FCECEB] text-[#B42318]'
+                      }`}
+                    >
+                      {settingsForm.showUnitAvailability !== false ? 'Tampil (On)' : 'Tersembunyi (Off)'}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={marketingContactsList.length >= MAX_MARKETING_CONTACTS}
-                    onClick={handleAddMarketingContact}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1C1B18] text-white text-xs font-semibold rounded-lg hover:bg-[#33302B] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah Marketing</span>
-                  </button>
+                  <p className="text-[11px] text-[#666159]">
+                    {settingsForm.showUnitAvailability !== false
+                      ? "Status 'Tersedia', 'Terbatas', dan 'Terjual' ditampilkan pada kartu unit, modal detail, dan filter katalog."
+                      : 'Status ketersediaan disembunyikan dari pengunjung publik di seluruh halaman katalog dan formulir (filter status dinonaktifkan).'}
+                  </p>
                 </div>
 
-                {marketingContactsList.length === 0 ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settingsForm.showUnitAvailability !== false}
+                  onClick={() =>
+                    setSettingsForm((prev) => ({
+                      ...prev,
+                      showUnitAvailability: prev.showUnitAvailability === false,
+                    }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#9A6B3F] focus:ring-offset-2 ${
+                    settingsForm.showUnitAvailability !== false ? 'bg-[#9A6B3F]' : 'bg-[#D6CFC4]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      settingsForm.showUnitAvailability !== false ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Form Action Footer for Profile Tab */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#E3DDD3]">
+                <div className="text-xs">
+                  {isSettingsDirty ? (
+                    <span className="font-medium text-[#B4690E]">
+                      Perubahan belum disimpan — pengisian Anda dilindungi dari sinkronisasi latar belakang.
+                    </span>
+                  ) : (
+                    <span className="text-[#666159]">Pengaturan tersinkron dengan database.</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusy || isImageProcessing}
+                  onClick={handleSaveSettings}
+                  className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
+                >
+                  {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Pengaturan Situs'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* SUB-TAB 2: MULTI MARKETING */}
+          {settingsSubTab === 'marketing' && (
+            <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E3DDD3]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#9A6B3F]" />
+                    <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
+                      Kontak Multi-Marketing Hunian ({marketingContactsList.length}/{MAX_MARKETING_CONTACTS})
+                    </h2>
+                  </div>
+                  <p className="text-xs text-[#666159] mt-0.5">
+                    Semua kontak marketing beserta foto profilnya otomatis tampil di kartu Unit,
+                    modal Detail Unit, dan seksi Kontak Cepat publik.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={marketingContactsList.length >= MAX_MARKETING_CONTACTS}
+                  onClick={handleAddMarketingContact}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1C1B18] text-white text-xs font-semibold rounded-lg hover:bg-[#33302B] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Marketing</span>
+                </button>
+              </div>
+
+              {marketingContactsList.length === 0 ? (
                   <div className="p-5 bg-[#FAF8F4] border border-dashed border-[#D6CFC4] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <p className="text-xs text-[#666159]">
                       Belum ada kontak marketing ditambahkan. Tambahkan kontak agar calon pembeli
@@ -3489,16 +3876,39 @@ export function AdminPanel({
                     ))}
                   </div>
                 )}
-              </div>
 
-              {/* KPR Interest Rate & Financing Policy Settings */}
-              <div className="pt-5 border-t border-[#E3DDD3] space-y-4">
-                <div>
+                {/* Form Action Footer for Marketing Tab */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#E3DDD3]">
+                  <div className="text-xs">
+                    {isSettingsDirty ? (
+                      <span className="font-medium text-[#B4690E]">
+                        Perubahan belum disimpan — pengisian Anda dilindungi dari sinkronisasi latar belakang.
+                      </span>
+                    ) : (
+                      <span className="text-[#666159]">Pengaturan tersinkron dengan database.</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBusy || isImageProcessing}
+                    onClick={handleSaveSettings}
+                    className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
+                  >
+                    {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Pengaturan Situs'}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* SUB-TAB 3: SUKU BUNGA & KPR */}
+            {settingsSubTab === 'kpr' && (
+              <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+                <div className="pb-4 border-b border-[#E3DDD3]">
                   <div className="flex items-center gap-2">
                     <Calculator className="w-4 h-4 text-[#9A6B3F]" />
-                    <h3 className="text-sm font-semibold text-[#1C1B18]">
+                    <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
                       Pengaturan Suku Bunga & Kebijakan Simulasi KPR
-                    </h3>
+                    </h2>
                   </div>
                   <p className="text-xs text-[#666159] mt-0.5">
                     Suku bunga resmi, batas uang muka (DP), dan pilihan tenor di sini menjadi nilai
@@ -3698,106 +4108,32 @@ export function AdminPanel({
                     );
                   })()}
                 </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                <div className="text-xs">
-                  {isSettingsDirty ? (
-                    <span className="font-medium text-[#B4690E]">
-                      Perubahan belum disimpan — pengisian Anda dilindungi dari sinkronisasi latar
-                      belakang.
-                    </span>
-                  ) : (
-                    <span className="text-[#666159]">Pengaturan tersinkron dengan database.</span>
-                  )}
+                {/* Form Action Footer for KPR Tab */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#E3DDD3]">
+                  <div className="text-xs">
+                    {isSettingsDirty ? (
+                      <span className="font-medium text-[#B4690E]">
+                        Perubahan belum disimpan — pengisian Anda dilindungi dari sinkronisasi latar belakang.
+                      </span>
+                    ) : (
+                      <span className="text-[#666159]">Pengaturan tersinkron dengan database.</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBusy || isImageProcessing}
+                    onClick={handleSaveSettings}
+                    className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
+                  >
+                    {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Pengaturan Situs'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={isBusy || isImageProcessing}
-                  onClick={async () => {
-                    for (let i = 0; i < marketingContactsList.length; i += 1) {
-                      const entry = marketingContactsList[i];
-                      if (entry.name.trim().length < 2) {
-                        notify('err', `Nama marketing #${i + 1} wajib diisi minimal 2 karakter.`);
-                        return;
-                      }
-                      const normalized = normalizeWhatsAppNumber(entry.whatsappNumber);
-                      if (!/^[0-9]{8,20}$/.test(normalized)) {
-                        notify(
-                          'err',
-                          `Nomor WhatsApp untuk "${entry.name.trim()}" belum valid (minimal 8 digit angka).`,
-                        );
-                        return;
-                      }
-                      const trimmedPhoto = (entry.photoUrl ?? '').trim();
-                      if (trimmedPhoto && !isSafeImageSrc(trimmedPhoto)) {
-                        notify(
-                          'err',
-                          `URL foto untuk "${entry.name.trim()}" tidak valid. Gunakan https://, jalur lokal, atau unggahan gambar.`,
-                        );
-                        return;
-                      }
-                    }
+              </section>
+            )}
 
-                    if (
-                      !Number.isFinite(kprForm.annualInterestRatePercent) ||
-                      kprForm.annualInterestRatePercent < 0.5 ||
-                      kprForm.annualInterestRatePercent > 25
-                    ) {
-                      notify('err', 'Suku bunga KPR harus berada di antara 0,5% hingga 25% p.a.');
-                      return;
-                    }
-                    if (
-                      !Number.isFinite(kprForm.minDpPercent) ||
-                      !Number.isFinite(kprForm.defaultDpPercent) ||
-                      !Number.isFinite(kprForm.maxDpPercent) ||
-                      kprForm.minDpPercent < 5 ||
-                      kprForm.maxDpPercent > 80 ||
-                      kprForm.minDpPercent > kprForm.defaultDpPercent ||
-                      kprForm.defaultDpPercent > kprForm.maxDpPercent
-                    ) {
-                      notify(
-                        'err',
-                        'Batas DP tidak valid. Pastikan 5% ≤ DP Minimal ≤ DP Default ≤ DP Maksimal ≤ 80%.',
-                      );
-                      return;
-                    }
-                    if (kprForm.tenorOptionsYears.length === 0) {
-                      notify('err', 'Pilih minimal 1 opsi tenor KPR.');
-                      return;
-                    }
-
-                    const payloadToSave: SiteSettings = {
-                      ...normalizeSettingsForForm(settingsForm),
-                      kprSettings: normalizeKprSettings(kprForm),
-                    };
-
-                    setIsBusy(true);
-                    try {
-                      const saved = await saveSiteSettings(payloadToSave);
-                      const normalizedSaved = normalizeSettingsForForm(saved);
-                      setSettingsForm(normalizedSaved);
-                      setLastSyncedSettingsJson(JSON.stringify(normalizedSaved));
-                      setHasRemoteSettingsUpdate(false);
-                      notify(
-                        'ok',
-                        'Pengaturan situs, kontak marketing, dan suku bunga KPR berhasil disimpan.',
-                      );
-                    } catch (err) {
-                      notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
-                    } finally {
-                      setIsBusy(false);
-                    }
-                  }}
-                  className="px-5 py-2.5 bg-[#9A6B3F] text-white text-xs font-semibold rounded-lg hover:bg-[#7D5530] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer self-end sm:self-auto"
-                >
-                  {isImageProcessing ? 'Mengoptimalkan Gambar...' : 'Simpan Pengaturan Situs'}
-                </button>
-              </div>
-            </section>
-
-            {/* Interactive Map Points Manager */}
-            <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
+            {/* SUB-TAB 4: TITIK PETA LOKASI & FASILITAS */}
+            {settingsSubTab === 'mapPoints' && (
+              <section className="bg-white border border-[#E3DDD3] rounded-2xl p-6 space-y-5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <MapPin className="w-4 h-4 text-[#9A6B3F]" />
@@ -4065,10 +4401,12 @@ export function AdminPanel({
                 </table>
               </div>
             </section>
-          </div>
-        )}
+          )}
+        </div>
+      )}
         </main>
       </div>
     </div>
   );
 }
+

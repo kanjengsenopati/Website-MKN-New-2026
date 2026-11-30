@@ -198,6 +198,10 @@ export function isPrismaConnectionOrSchemaError(err: unknown): boolean {
   return classifyPrismaError(err).isConnectionOrSchema;
 }
 
+export function resetSchemaVerification(): void {
+  globalForPrisma.schemaVerified = false;
+}
+
 async function hasCompleteSchema(client: PrismaClient): Promise<boolean> {
   try {
     const tables = await client.$queryRaw<Array<{ name: string }>>`
@@ -213,21 +217,24 @@ async function hasCompleteSchema(client: PrismaClient): Promise<boolean> {
       FROM information_schema.columns
       WHERE table_schema = 'public'
         AND table_name = 'SiteSettings'
-        AND column_name IN ('kprSettings', 'initialSeedDone')
+        AND column_name IN ('kprSettings', 'initialSeedDone', 'showUnitAvailability')
     `;
-    return cols.length >= 2;
+    return cols.length >= 3;
   } catch {
     return false;
   }
 }
 
-export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<void> {
-  if (globalForPrisma.schemaVerified) {
+export async function ensurePostgresSchemaTables(
+  client: PrismaClient,
+  force = false,
+): Promise<void> {
+  if (globalForPrisma.schemaVerified && !force) {
     return;
   }
 
   // Read-only check avoids DDL lock contention across concurrent serverless cold starts
-  if (await hasCompleteSchema(client)) {
+  if (!force && (await hasCompleteSchema(client))) {
     globalForPrisma.schemaVerified = true;
     return;
   }
@@ -322,6 +329,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
       "whatsappNumber" TEXT NOT NULL,
       "marketingContacts" JSONB,
       "kprSettings" JSONB,
+      "showUnitAvailability" BOOLEAN NOT NULL DEFAULT true,
       "contactEmail" TEXT NOT NULL,
       "operatingHours" TEXT NOT NULL,
       "mapsExternalUrl" TEXT NOT NULL,
@@ -333,6 +341,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
     )`,
     `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "kprSettings" JSONB`,
     `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "initialSeedDone" BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE "SiteSettings" ADD COLUMN IF NOT EXISTS "showUnitAvailability" BOOLEAN NOT NULL DEFAULT true`,
     `CREATE TABLE IF NOT EXISTS "Inquiry" (
       "id" TEXT NOT NULL PRIMARY KEY,
       "fullName" TEXT NOT NULL,
@@ -356,7 +365,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
   }
 
   try {
-    if (await hasCompleteSchema(client)) {
+    if (!force && (await hasCompleteSchema(client))) {
       globalForPrisma.schemaVerified = true;
       return;
     }
@@ -375,7 +384,7 @@ export async function ensurePostgresSchemaTables(client: PrismaClient): Promise<
   }
 }
 
-export async function connectDatabase(): Promise<boolean> {
+export async function connectDatabase(forceSchema = false): Promise<boolean> {
   if (!hasValidPostgresUrl()) {
     globalForPrisma.dbReady = false;
     globalForPrisma.dbErrorCode = 'DB_MISSING_ENV';
@@ -396,7 +405,10 @@ export async function connectDatabase(): Promise<boolean> {
   try {
     await client.$connect();
     await client.$queryRaw`SELECT 1`;
-    await ensurePostgresSchemaTables(client);
+    if (forceSchema) {
+      globalForPrisma.schemaVerified = false;
+    }
+    await ensurePostgresSchemaTables(client, forceSchema);
     globalForPrisma.dbReady = true;
     globalForPrisma.dbErrorCode = 'OK';
     globalForPrisma.dbStatusReason = 'Tersambung ke NeonDB PostgreSQL.';

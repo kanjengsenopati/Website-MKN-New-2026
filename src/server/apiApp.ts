@@ -16,6 +16,7 @@ import type { PrismaClient } from '@prisma/client';
 import {
   classifyPrismaError,
   connectDatabase,
+  ensurePostgresSchemaTables,
   getDatabaseErrorCode,
   getDatabaseStatusReason,
   getPrismaClient,
@@ -23,6 +24,7 @@ import {
   isPrismaConnectionOrSchemaError,
   isPrismaNotFoundError,
   markDatabaseUnavailable,
+  resetSchemaVerification,
   type DbErrorCode,
 } from '../lib/prisma.ts';
 import {
@@ -781,6 +783,8 @@ function validateAndNormalizeSettingsPayload(body: unknown) {
     greenSpaceLabel: String(d.greenSpaceLabel ?? DEFAULT_SITE_SETTINGS.greenSpaceLabel)
       .trim()
       .slice(0, 120),
+    showUnitAvailability:
+      d.showUnitAvailability !== undefined ? Boolean(d.showUnitAvailability) : true,
     initialSeedDone: true,
   };
 }
@@ -935,6 +939,7 @@ export async function seedDatabaseIfNeeded(forceCollections = false): Promise<nu
           whatsappNumber: DEFAULT_SITE_SETTINGS.whatsappNumber,
           marketingContacts: (DEFAULT_SITE_SETTINGS.marketingContacts ?? []) as unknown as object,
           kprSettings: normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings) as unknown as object,
+          showUnitAvailability: DEFAULT_SITE_SETTINGS.showUnitAvailability !== false,
           contactEmail: DEFAULT_SITE_SETTINGS.contactEmail,
           operatingHours: DEFAULT_SITE_SETTINGS.operatingHours,
           mapsExternalUrl: DEFAULT_SITE_SETTINGS.mapsExternalUrl,
@@ -984,6 +989,51 @@ export async function seedDatabaseIfNeeded(forceCollections = false): Promise<nu
       }
       return seededCount;
     } catch (err) {
+      const classified = classifyPrismaError(err);
+      if (classified.errorCode === 'DB_SCHEMA_MISMATCH') {
+        console.warn(
+          '[Database] Schema mismatch detected during seedDatabaseIfNeeded. Attempting automatic schema repair...',
+        );
+        try {
+          resetSchemaVerification();
+          await ensurePostgresSchemaTables(prisma, true);
+          const recoveredSettings = await prisma.siteSettings.findUnique({
+            where: { id: 'siteConfig' },
+          });
+          if (!recoveredSettings) {
+            await prisma.siteSettings.upsert({
+              where: { id: 'siteConfig' },
+              update: {},
+              create: {
+                id: 'siteConfig',
+                developerName: DEFAULT_SITE_SETTINGS.developerName,
+                logoUrl: DEFAULT_SITE_SETTINGS.logoUrl || null,
+                tagline: DEFAULT_SITE_SETTINGS.tagline,
+                heroHeadline: DEFAULT_SITE_SETTINGS.heroHeadline,
+                heroSubheadline: DEFAULT_SITE_SETTINGS.heroSubheadline,
+                officeAddress: DEFAULT_SITE_SETTINGS.officeAddress,
+                whatsappNumber: DEFAULT_SITE_SETTINGS.whatsappNumber,
+                marketingContacts: (DEFAULT_SITE_SETTINGS.marketingContacts ?? []) as unknown as object,
+                kprSettings: normalizeKprSettings(DEFAULT_SITE_SETTINGS.kprSettings) as unknown as object,
+                showUnitAvailability: DEFAULT_SITE_SETTINGS.showUnitAvailability !== false,
+                contactEmail: DEFAULT_SITE_SETTINGS.contactEmail,
+                operatingHours: DEFAULT_SITE_SETTINGS.operatingHours,
+                mapsExternalUrl: DEFAULT_SITE_SETTINGS.mapsExternalUrl,
+                unitsDeliveredLabel: DEFAULT_SITE_SETTINGS.unitsDeliveredLabel,
+                masterplanAreaLabel: DEFAULT_SITE_SETTINGS.masterplanAreaLabel,
+                greenSpaceLabel: DEFAULT_SITE_SETTINGS.greenSpaceLabel,
+                initialSeedDone: true,
+              },
+            });
+            console.log('[Database] Seeded default SiteSettings after schema recovery.');
+            return 1;
+          }
+          console.log('[Database] Schema successfully repaired and verified.');
+          return 0;
+        } catch (repairErr) {
+          console.error('[Database] Automatic schema repair failed:', repairErr);
+        }
+      }
       handleDbError('seedDatabaseIfNeeded', err);
       return 0;
     } finally {
@@ -1011,7 +1061,7 @@ export async function ensureDatabaseInitialized(forceRetry = false): Promise<boo
   lastDbInitAttemptAt = now;
   dbInitPromise = (async () => {
     try {
-      const connected = await connectDatabase();
+      const connected = await connectDatabase(forceRetry);
       if (connected) {
         await seedDatabaseIfNeeded();
       }

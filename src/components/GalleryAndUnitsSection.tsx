@@ -39,6 +39,7 @@ interface GalleryAndUnitsSectionProps {
   marketingContacts: MarketingContact[];
   developerName: string;
   kprSettings?: KprSettings;
+  showUnitAvailability?: boolean;
   onLaunchTour: (unit: Unit, roomId?: string) => void;
   onScheduleUnit: (unitName: string) => void;
 }
@@ -64,6 +65,7 @@ export function GalleryAndUnitsSection({
   marketingContacts,
   developerName,
   kprSettings,
+  showUnitAvailability = true,
   onLaunchTour,
   onScheduleUnit,
 }: GalleryAndUnitsSectionProps) {
@@ -114,13 +116,19 @@ export function GalleryAndUnitsSection({
     return ['Semua', ...unique];
   }, [units]);
 
+  useEffect(() => {
+    if (!showUnitAvailability && statusFilter !== 'Semua') {
+      setStatusFilter('Semua');
+    }
+  }, [showUnitAvailability, statusFilter]);
+
   const filteredUnits = useMemo(() => {
     return units.filter((u) => {
-      if (statusFilter !== 'Semua' && u.status !== statusFilter) return false;
+      if (showUnitAvailability && statusFilter !== 'Semua' && u.status !== statusFilter) return false;
       if (clusterFilter !== 'Semua' && u.cluster !== clusterFilter) return false;
       return true;
     });
-  }, [units, statusFilter, clusterFilter]);
+  }, [units, statusFilter, clusterFilter, showUnitAvailability]);
 
   const filteredGallery = useMemo(() => {
     return galleryItems.filter(
@@ -176,22 +184,24 @@ export function GalleryAndUnitsSection({
 
             {/* Interactive Filters */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center gap-1 p-1 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
-                {STATUS_FILTERS.map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      statusFilter === st
-                        ? 'bg-[#1C1B18] text-[#FAF8F4]'
-                        : 'text-[#666159] hover:text-[#1C1B18]'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
+              {showUnitAvailability && (
+                <div className="inline-flex items-center gap-1 p-1 bg-[#F2EFE9] border border-[#E3DDD3] rounded-xl">
+                  {STATUS_FILTERS.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                        statusFilter === st
+                          ? 'bg-[#1C1B18] text-[#FAF8F4]'
+                          : 'text-[#666159] hover:text-[#1C1B18]'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <select
                 aria-label="Filter klaster"
@@ -256,10 +266,14 @@ export function GalleryAndUnitsSection({
                         <span>{unit.cluster}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono">{unit.typeLabel}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className={`font-semibold ${STATUS_TEXT_COLORS[unit.status]}`}>
-                          {unit.status}
-                        </span>
+                        {showUnitAvailability && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className={`font-semibold ${STATUS_TEXT_COLORS[unit.status]}`}>
+                              {unit.status}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {(() => {
@@ -480,10 +494,15 @@ export function GalleryAndUnitsSection({
             <div className="px-6 py-4 border-b border-[#E3DDD3] flex items-center justify-between gap-4 sticky top-0 bg-[#FAF8F4] z-10">
               <div>
                 <p className="text-xs text-[#666159]">
-                  {selectedUnit.cluster} · <span className="font-mono">{selectedUnit.typeLabel}</span> ·{' '}
-                  <span className={`font-semibold ${STATUS_TEXT_COLORS[selectedUnit.status]}`}>
-                    {selectedUnit.status}
-                  </span>
+                  {selectedUnit.cluster} · <span className="font-mono">{selectedUnit.typeLabel}</span>
+                  {showUnitAvailability && (
+                    <>
+                      {' '}·{' '}
+                      <span className={`font-semibold ${STATUS_TEXT_COLORS[selectedUnit.status]}`}>
+                        {selectedUnit.status}
+                      </span>
+                    </>
+                  )}
                 </p>
                 <h3 className="font-display text-2xl font-semibold text-[#1C1B18]">
                   {selectedUnit.name}
