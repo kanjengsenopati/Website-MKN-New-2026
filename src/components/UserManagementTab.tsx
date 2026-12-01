@@ -161,7 +161,7 @@ export function UserManagementTab({
       });
       setEditingUid(null);
       setEditBaseline(null);
-      onNotify('ok', `Profil ${editName.trim()} diperbarui di NeonDB.`);
+      onNotify('ok', `Profil ${editName.trim()} berhasil diperbarui.`);
     } catch (err) {
       onNotify('err', err instanceof Error ? err.message : 'Gagal menyimpan detail pengguna.');
     } finally {
@@ -287,7 +287,7 @@ export function UserManagementTab({
             <div className="flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-[#9A6B3F]" />
               <h2 className="text-sm font-semibold text-[#1C1B18]">
-                Tambah Akun Pengguna Baru (NeonDB)
+                Tambah Akun Pengguna Baru
               </h2>
             </div>
             <button

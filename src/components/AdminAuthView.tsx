@@ -179,7 +179,7 @@ export function AdminAuthView({
 
         <div className="relative z-10 my-10 lg:my-auto max-w-lg">
           <p className="text-xs font-mono text-[#D6C2A8] mb-3">
-            Sistem Manajemen Properti & Prospek (NeonDB)
+            Sistem Manajemen Properti & Prospek
           </p>
           <h1 className="font-display text-4xl md:text-5xl font-semibold leading-[1.08] text-balance text-white mb-4">
             Pusat Kendali Konten & Kolaborasi Tim Pengembang
@@ -197,7 +197,7 @@ export function AdminAuthView({
           </div>
           <div>
             <span className="block font-mono text-[#D6C2A8]">02. Data Aman</span>
-            <span className="mt-1 block text-[#EFECE6]">NeonDB PostgreSQL</span>
+            <span className="mt-1 block text-[#EFECE6]">Penyimpanan Terkelola</span>
           </div>
           <div>
             <span className="block font-mono text-[#D6C2A8]">03. Real-Time</span>
@@ -257,7 +257,7 @@ export function AdminAuthView({
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <p>
-                        {syncStatus.message || 'Koneksi ke database NeonDB sedang bermasalah.'}
+                        {syncStatus.message || 'Koneksi ke basis data sedang bermasalah.'}
                       </p>
                       <p className="mt-1 font-mono tabular-nums text-[11px] text-[#8E1C13]">
                         Kode: {syncStatus.errorCode || 'DB_UNREACHABLE'}

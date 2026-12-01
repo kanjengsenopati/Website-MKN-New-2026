@@ -4,7 +4,6 @@ import {
   ArrowUp,
   Building2,
   Calculator,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -70,6 +69,11 @@ import {
   slugifyId,
 } from '../lib/formatters';
 import { AdminMarketingContactRow } from './AdminMarketingContactRow';
+import {
+  AdminNoticeModal,
+  type AdminNoticeItem,
+  type PendingDeleteAction,
+} from './AdminNoticeModal';
 import { NominalInput } from './NominalInput';
 import {
   estimateUnitPayloadBytes,
@@ -332,9 +336,9 @@ export function AdminPanel({
     });
   };
 
-  const [statusNotice, setStatusNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null,
-  );
+  const [statusNotice, setStatusNotice] = useState<AdminNoticeItem | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteAction | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [imageProcessingCount, setImageProcessingCount] = useState(0);
   const isImageProcessing = imageProcessingCount > 0;
@@ -614,9 +618,21 @@ export function AdminPanel({
     }
   }, [isAdminRole, activeTab]);
 
-  const notify = (type: 'ok' | 'err', text: string) => {
-    setStatusNotice({ type, text });
-    window.setTimeout(() => setStatusNotice(null), 5000);
+  const notify = (type: 'ok' | 'err', text: string, title?: string) => {
+    setStatusNotice({ id: Date.now() + Math.floor(Math.random() * 1000), type, title, text });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || isDeletingItem) return;
+    setIsDeletingItem(true);
+    setIsBusy(true);
+    try {
+      await pendingDelete.onConfirm();
+      setPendingDelete(null);
+    } finally {
+      setIsDeletingItem(false);
+      setIsBusy(false);
+    }
   };
 
   const handleSeedDatabase = async () => {
@@ -626,8 +642,8 @@ export function AdminPanel({
       notify(
         'ok',
         seededCount > 0
-          ? `Berhasil menyinkronkan ${seededCount} data awal ke NeonDB.`
-          : 'Data awal sudah tersedia di NeonDB.',
+          ? `Berhasil menyinkronkan ${seededCount} data awal.`
+          : 'Data awal sudah tersedia dan tersinkron.',
       );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Gagal mengisi data awal.');
@@ -1168,7 +1184,7 @@ export function AdminPanel({
                     <p className="font-semibold">
                       {adminHasIssue
                         ? 'Sinkronisasi Data Admin (Prospek / Pengguna) Bermasalah'
-                        : 'Sinkronisasi Katalog Publik NeonDB Bermasalah'}
+                        : 'Sinkronisasi Katalog Publik Bermasalah'}
                     </p>
                     <p className="mt-0.5">
                       {primaryScope.message ||
@@ -1199,19 +1215,6 @@ export function AdminPanel({
               </div>
             );
           })()}
-
-          {statusNotice && (
-            <div
-              className={`mb-6 p-3.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-                statusNotice.type === 'ok'
-                  ? 'bg-[#E9F3EC] border-[#B9D8C2] text-[#1E4F2C]'
-                  : 'bg-[#FCECEB] border-[#F2C6C2] text-[#B42318]'
-              }`}
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{statusNotice.text}</span>
-            </div>
-          )}
 
           {/* TAB 0: OVERVIEW / RINGKASAN */}
           {activeTab === 'overview' && (
@@ -1323,11 +1326,11 @@ export function AdminPanel({
                 </div>
               </div>
 
-              {/* NeonDB Sync Diagnostic Strip */}
+              {/* Database Sync Diagnostic Strip */}
               <div className="p-4 bg-white border border-[#E3DDD3] rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-[#1C1B18]">
-                    Diagnostik Sinkronisasi NeonDB PostgreSQL
+                    Diagnostik Sinkronisasi Basis Data
                   </p>
                   <p className="mt-1 text-xs font-mono tabular-nums text-[#666159]">
                     Status:{' '}
@@ -1690,20 +1693,25 @@ export function AdminPanel({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={async () => {
-                              setIsBusy(true);
-                              try {
-                                await deleteInquiry(inq.id);
-                                notify('ok', 'Data pesan dihapus.');
-                              } catch (err) {
-                                notify(
-                                  'err',
-                                  err instanceof Error ? err.message : 'Gagal menghapus pesan.',
-                                );
-                              } finally {
-                                setIsBusy(false);
-                              }
-                            }}
+                            onClick={() =>
+                              setPendingDelete({
+                                title: 'Hapus Pesan Prospek?',
+                                itemName: `${inq.fullName} · ${inq.interestedUnit}`,
+                                description:
+                                  'Data pesan prospek dan catatan ketertarikan kunjungan ini akan dihapus permanen.',
+                                onConfirm: async () => {
+                                  try {
+                                    await deleteInquiry(inq.id);
+                                    notify('ok', `Data pesan dari ${inq.fullName} berhasil dihapus.`);
+                                  } catch (err) {
+                                    notify(
+                                      'err',
+                                      err instanceof Error ? err.message : 'Gagal menghapus pesan.',
+                                    );
+                                  }
+                                },
+                              })
+                            }
                             aria-label="Hapus pesan"
                             className="p-2 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer"
                           >
@@ -2001,7 +2009,7 @@ export function AdminPanel({
                   value={editingUnit.heroImage}
                   onChange={(nextUrl) => setEditingUnit({ ...editingUnit, heroImage: nextUrl })}
                   fallbackUrl={IMG_UNIT_ARSA}
-                  helperText="Otomatis dioptimalkan ke WebP/JPEG ringan sebelum disimpan ke NeonDB."
+                  helperText="Otomatis dioptimalkan ke WebP/JPEG ringan sebelum disimpan."
                   onProcessingChange={handleImageProcessing}
                   onFeedback={notify}
                 />
@@ -2527,7 +2535,9 @@ export function AdminPanel({
                               const saved = await saveUnit(cleanedUnit, isNewUnit);
                               notify(
                                 'ok',
-                                `Unit ${saved.name} berhasil disimpan ke NeonDB.`,
+                                isNewUnit
+                                  ? `Unit ${saved.name} berhasil ditambahkan.`
+                                  : `Perubahan unit ${saved.name} berhasil disimpan.`,
                               );
                               unitEditor.close();
                             } catch (err) {
@@ -2593,23 +2603,28 @@ export function AdminPanel({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={async () => {
-                            setIsBusy(true);
-                            try {
-                              await deleteUnit(u.id);
-                              if (editingUnit?.id === u.id) {
-                                setEditingUnit(null);
-                              }
-                              notify('ok', `Unit ${u.name} dihapus.`);
-                            } catch (err) {
-                              notify(
-                                'err',
-                                err instanceof Error ? err.message : 'Gagal menghapus unit.',
-                              );
-                            } finally {
-                              setIsBusy(false);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingDelete({
+                              title: 'Hapus Unit Hunian?',
+                              itemName: `${u.name} (${u.cluster})`,
+                              description:
+                                'Seluruh data unit, foto galeri unit, dan daftar ruangan tur 360° terkait akan dihapus permanen.',
+                              onConfirm: async () => {
+                                try {
+                                  await deleteUnit(u.id);
+                                  if (editingUnit?.id === u.id) {
+                                    setEditingUnit(null);
+                                  }
+                                  notify('ok', `Unit ${u.name} berhasil dihapus.`);
+                                } catch (err) {
+                                  notify(
+                                    'err',
+                                    err instanceof Error ? err.message : 'Gagal menghapus unit.',
+                                  );
+                                }
+                              },
+                            })
+                          }
                           className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -2758,7 +2773,12 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveGalleryItem(editingGallery, isNewGallery);
-                        notify('ok', 'Item galeri berhasil disimpan ke NeonDB.');
+                        notify(
+                          'ok',
+                          isNewGallery
+                            ? `Foto "${editingGallery.title}" berhasil ditambahkan ke galeri.`
+                            : `Perubahan item galeri "${editingGallery.title}" berhasil disimpan.`,
+                        );
                         galleryEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
@@ -2803,23 +2823,28 @@ export function AdminPanel({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={async () => {
-                        setIsBusy(true);
-                        try {
-                          await deleteGalleryItem(item.id);
-                          if (editingGallery?.id === item.id) {
-                            galleryEditor.close();
-                          }
-                          notify('ok', 'Foto galeri dihapus.');
-                        } catch (err) {
-                          notify(
-                            'err',
-                            err instanceof Error ? err.message : 'Gagal menghapus foto galeri.',
-                          );
-                        } finally {
-                          setIsBusy(false);
-                        }
-                      }}
+                      onClick={() =>
+                        setPendingDelete({
+                          title: 'Hapus Foto Galeri?',
+                          itemName: item.title,
+                          description:
+                            'Foto ini akan dihapus dari daftar galeri visual kawasan di halaman publik.',
+                          onConfirm: async () => {
+                            try {
+                              await deleteGalleryItem(item.id);
+                              if (editingGallery?.id === item.id) {
+                                galleryEditor.close();
+                              }
+                              notify('ok', `Foto galeri "${item.title}" berhasil dihapus.`);
+                            } catch (err) {
+                              notify(
+                                'err',
+                                err instanceof Error ? err.message : 'Gagal menghapus foto galeri.',
+                              );
+                            }
+                          },
+                        })
+                      }
                       className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -3023,7 +3048,12 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveArticle(editingArticle, isNewArticle);
-                        notify('ok', 'Artikel berhasil disimpan ke NeonDB.');
+                        notify(
+                          'ok',
+                          isNewArticle
+                            ? `Artikel "${editingArticle.title}" berhasil ditambahkan.`
+                            : `Perubahan artikel "${editingArticle.title}" berhasil disimpan.`,
+                        );
                         articleEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan.');
@@ -3076,23 +3106,28 @@ export function AdminPanel({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={async () => {
-                            setIsBusy(true);
-                            try {
-                              await deleteArticle(art.id);
-                              if (editingArticle?.id === art.id) {
-                                articleEditor.close();
-                              }
-                              notify('ok', 'Artikel dihapus.');
-                            } catch (err) {
-                              notify(
-                                'err',
-                                err instanceof Error ? err.message : 'Gagal menghapus artikel.',
-                              );
-                            } finally {
-                              setIsBusy(false);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingDelete({
+                              title: 'Hapus Artikel?',
+                              itemName: art.title,
+                              description:
+                                'Artikel beserta seluruh konten pembahasannya akan dihapus permanen dari situs.',
+                              onConfirm: async () => {
+                                try {
+                                  await deleteArticle(art.id);
+                                  if (editingArticle?.id === art.id) {
+                                    articleEditor.close();
+                                  }
+                                  notify('ok', `Artikel "${art.title}" berhasil dihapus.`);
+                                } catch (err) {
+                                  notify(
+                                    'err',
+                                    err instanceof Error ? err.message : 'Gagal menghapus artikel.',
+                                  );
+                                }
+                              },
+                            })
+                          }
                           className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -3300,7 +3335,12 @@ export function AdminPanel({
                       setIsBusy(true);
                       try {
                         await saveFaq(editingFaq, isNewFaq);
-                        notify('ok', 'Item FAQ berhasil disimpan ke NeonDB.');
+                        notify(
+                          'ok',
+                          isNewFaq
+                            ? 'Item FAQ berhasil ditambahkan.'
+                            : 'Perubahan item FAQ berhasil disimpan.',
+                        );
                         faqEditor.close();
                       } catch (err) {
                         notify('err', err instanceof Error ? err.message : 'Gagal menyimpan FAQ.');
@@ -3357,23 +3397,28 @@ export function AdminPanel({
                           type="button"
                           disabled={isBusy}
                           aria-label={`Hapus ${faqItem.question}`}
-                          onClick={async () => {
-                            setIsBusy(true);
-                            try {
-                              await deleteFaq(faqItem.id);
-                              if (editingFaq?.id === faqItem.id) {
-                                faqEditor.close();
-                              }
-                              notify('ok', 'Pertanyaan FAQ dihapus.');
-                            } catch (err) {
-                              notify(
-                                'err',
-                                err instanceof Error ? err.message : 'Gagal menghapus FAQ.',
-                              );
-                            } finally {
-                              setIsBusy(false);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingDelete({
+                              title: 'Hapus Pertanyaan FAQ?',
+                              itemName: faqItem.question,
+                              description:
+                                'Pertanyaan dan jawaban panduan ini akan dihapus permanen dari halaman publik.',
+                              onConfirm: async () => {
+                                try {
+                                  await deleteFaq(faqItem.id);
+                                  if (editingFaq?.id === faqItem.id) {
+                                    faqEditor.close();
+                                  }
+                                  notify('ok', 'Pertanyaan FAQ berhasil dihapus.');
+                                } catch (err) {
+                                  notify(
+                                    'err',
+                                    err instanceof Error ? err.message : 'Gagal menghapus FAQ.',
+                                  );
+                                }
+                              },
+                            })
+                          }
                           className="p-1.5 text-[#B42318] hover:bg-[#FCECEB] rounded-lg disabled:opacity-50 cursor-pointer inline-flex align-middle"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -4321,7 +4366,12 @@ export function AdminPanel({
                         setIsBusy(true);
                         try {
                           await saveMapPoint(editingMapPoint, isNewMapPoint);
-                          notify('ok', 'Titik peta disimpan ke NeonDB.');
+                          notify(
+                            'ok',
+                            isNewMapPoint
+                              ? `Titik peta "${editingMapPoint.name}" berhasil ditambahkan.`
+                              : `Perubahan titik peta "${editingMapPoint.name}" berhasil disimpan.`,
+                          );
                           mapPointEditor.close();
                         } catch (err) {
                           notify(
@@ -4373,23 +4423,30 @@ export function AdminPanel({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={async () => {
-                              setIsBusy(true);
-                              try {
-                                await deleteMapPoint(mp.id);
-                                if (editingMapPoint?.id === mp.id) {
-                                  mapPointEditor.close();
-                                }
-                                notify('ok', 'Titik peta dihapus.');
-                              } catch (err) {
-                                notify(
-                                  'err',
-                                  err instanceof Error ? err.message : 'Gagal menghapus titik peta.',
-                                );
-                              } finally {
-                                setIsBusy(false);
-                              }
-                            }}
+                            onClick={() =>
+                              setPendingDelete({
+                                title: 'Hapus Titik Peta Lokasi?',
+                                itemName: `${mp.name} (${mp.category})`,
+                                description:
+                                  'Titik penanda lokasi dan fasilitas ini akan dihapus dari peta interaktif.',
+                                onConfirm: async () => {
+                                  try {
+                                    await deleteMapPoint(mp.id);
+                                    if (editingMapPoint?.id === mp.id) {
+                                      mapPointEditor.close();
+                                    }
+                                    notify('ok', `Titik peta "${mp.name}" berhasil dihapus.`);
+                                  } catch (err) {
+                                    notify(
+                                      'err',
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Gagal menghapus titik peta.',
+                                    );
+                                  }
+                                },
+                              })
+                            }
                             className="p-1 text-[#B42318] hover:bg-[#FCECEB] rounded-md disabled:opacity-50 cursor-pointer inline-flex align-middle"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -4406,6 +4463,17 @@ export function AdminPanel({
       )}
         </main>
       </div>
+
+      <AdminNoticeModal
+        notice={statusNotice}
+        onDismissNotice={() => setStatusNotice(null)}
+        pendingDelete={pendingDelete}
+        isDeleting={isDeletingItem}
+        onConfirmDelete={handleConfirmDelete}
+        onCancelDelete={() => {
+          if (!isDeletingItem) setPendingDelete(null);
+        }}
+      />
     </div>
   );
 }
