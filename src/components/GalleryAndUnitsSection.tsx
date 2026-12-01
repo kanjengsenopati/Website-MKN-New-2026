@@ -7,7 +7,6 @@ import {
   Car,
   Compass,
   Maximize2,
-  MessageCircle,
   RotateCcw,
   Ruler,
   X,
@@ -19,7 +18,6 @@ import {
   calculateMonthlyKpr,
   formatIdr,
   formatIdrFull,
-  formatWhatsAppDisplay,
   normalizeKprSettings,
 } from '../lib/formatters';
 import type {
@@ -30,7 +28,7 @@ import type {
   Unit,
   UnitStatus,
 } from '../types';
-import { MarketingAvatar } from './MarketingAvatar';
+import { MarketingContactTrigger } from './MarketingContactTrigger';
 import { ResilientImage } from './ResilientImage';
 
 interface GalleryAndUnitsSectionProps {
@@ -338,34 +336,20 @@ export function GalleryAndUnitsSection({
                       <p className="text-[11px] font-mono text-[#666159] mb-2">
                         Hubungi Marketing Unit
                       </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 gap-2">
                         {marketingContacts.map((contact) => (
-                          <a
+                          <MarketingContactTrigger
                             key={contact.id}
-                            href={buildUnitWhatsAppUrl(
+                            contact={contact}
+                            variant="compact"
+                            subtitle={`Marketing · ${unit.name}`}
+                            waHref={buildUnitWhatsAppUrl(
                               contact.whatsappNumber,
                               contact.name,
                               unit,
                               developerName,
                             )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between gap-2 px-3 py-2 bg-[#F2EFE9]/75 border border-[#E3DDD3] rounded-lg hover:border-[#9A6B3F] hover:bg-white transition-colors group"
-                          >
-                            <span className="inline-flex items-center gap-2 min-w-0">
-                              <MarketingAvatar
-                                name={contact.name}
-                                photoUrl={contact.photoUrl}
-                                size="sm"
-                              />
-                              <span className="text-xs font-medium text-[#1C1B18] truncate">
-                                {contact.name}
-                              </span>
-                            </span>
-                            <span className="text-[11px] font-mono tabular-nums text-[#666159] group-hover:text-[#9A6B3F] whitespace-nowrap shrink-0">
-                              {formatWhatsAppDisplay(contact.whatsappNumber)}
-                            </span>
-                          </a>
+                          />
                         ))}
                       </div>
                     </div>
@@ -618,6 +602,36 @@ export function GalleryAndUnitsSection({
                       </ul>
                     </div>
                   )}
+
+                  {/* Multi-Marketing Contacts inside Left Column of Unit Detail Modal */}
+                  {marketingContacts.length > 0 && (
+                    <div className="pt-5 border-t border-[#E3DDD3]">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
+                        <h4 className="text-sm font-semibold text-[#1C1B18]">
+                          Kontak Marketing Unit {selectedUnit.name}
+                        </h4>
+                        <span className="text-xs text-[#666159]">
+                          Konsultasi langsung via WhatsApp
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5">
+                        {marketingContacts.map((contact) => (
+                          <MarketingContactTrigger
+                            key={contact.id}
+                            contact={contact}
+                            variant="modal"
+                            subtitle={`Konsultan Unit ${selectedUnit.name}`}
+                            waHref={buildUnitWhatsAppUrl(
+                              contact.whatsappNumber,
+                              contact.name,
+                              selectedUnit,
+                              developerName,
+                            )}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Interactive KPR Calculator */}
@@ -797,56 +811,6 @@ export function GalleryAndUnitsSection({
                   </div>
                 </div>
               </div>
-
-              {/* Multi-Marketing Contacts inside Unit Detail Modal */}
-              {marketingContacts.length > 0 && (
-                <div className="pt-6 border-t border-[#E3DDD3]">
-                  <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 mb-3">
-                    <h4 className="text-sm font-semibold text-[#1C1B18]">
-                      Kontak Marketing Unit {selectedUnit.name}
-                    </h4>
-                    <span className="text-xs text-[#666159]">
-                      Konsultasi langsung via WhatsApp dengan tim pemasaran resmi
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {marketingContacts.map((contact) => (
-                      <a
-                        key={contact.id}
-                        href={buildUnitWhatsAppUrl(
-                          contact.whatsappNumber,
-                          contact.name,
-                          selectedUnit,
-                          developerName,
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-between gap-3 p-3.5 bg-[#F2EFE9]/75 border border-[#E3DDD3] rounded-xl hover:border-[#9A6B3F] hover:bg-white transition-colors group"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <MarketingAvatar
-                            name={contact.name}
-                            photoUrl={contact.photoUrl}
-                            size="md"
-                          />
-                          <div className="min-w-0">
-                            <span className="block text-sm font-semibold text-[#1C1B18] truncate">
-                              {contact.name}
-                            </span>
-                            <span className="block text-xs font-mono tabular-nums text-[#666159] mt-0.5">
-                              {formatWhatsAppDisplay(contact.whatsappNumber)}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1B18] text-[#FAF8F4] text-[11px] font-semibold rounded-lg group-hover:bg-[#9A6B3F] transition-colors whitespace-nowrap shrink-0">
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>WhatsApp</span>
-                        </span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         </div>

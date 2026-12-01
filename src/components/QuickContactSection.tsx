@@ -3,11 +3,10 @@ import { useEffect, useState } from 'react';
 import { submitInquiry } from '../lib/apiService';
 import {
   formatDateDdMmmYyyy,
-  formatWhatsAppDisplay,
   normalizeWhatsAppNumber,
 } from '../lib/formatters';
 import type { SiteSettings, Unit } from '../types';
-import { MarketingAvatar } from './MarketingAvatar';
+import { MarketingContactTrigger } from './MarketingContactTrigger';
 
 interface QuickContactSectionProps {
   settings: SiteSettings;
@@ -169,33 +168,13 @@ export function QuickContactSection({
                     );
                     const staffWaHref = `https://wa.me/${normalizedWa}?text=${staffWaText}`;
                     return (
-                      <a
+                      <MarketingContactTrigger
                         key={contact.id}
-                        href={staffWaHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-between gap-3 p-3 bg-[#FAF8F4] border border-[#E3DDD3] rounded-xl hover:border-[#9A6B3F] hover:bg-white transition-colors group"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <MarketingAvatar
-                            name={contact.name}
-                            photoUrl={contact.photoUrl}
-                            size="md"
-                          />
-                          <div className="min-w-0">
-                            <span className="block text-sm font-semibold text-[#1C1B18] truncate">
-                              {contact.name}
-                            </span>
-                            <span className="block text-xs font-mono tabular-nums text-[#666159] mt-0.5">
-                              {formatWhatsAppDisplay(contact.whatsappNumber)}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1B18] text-[#FAF8F4] text-[11px] font-semibold rounded-lg group-hover:bg-[#9A6B3F] transition-colors whitespace-nowrap shrink-0">
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Chat WA</span>
-                        </span>
-                      </a>
+                        contact={contact}
+                        variant="list"
+                        subtitle="Tim Marketing Resmi"
+                        waHref={staffWaHref}
+                      />
                     );
                   })}
                 </div>
